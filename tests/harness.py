@@ -73,6 +73,13 @@ class Caliburn:
         """Click into the window, which fills a screen of its own."""
         subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], env=self.environment, check=True)
 
+    def press(self, key, times=1, every=0):
+        """Press a key in the window under the pointer; `every` is in seconds."""
+        # Without a window manager nobody else gives it the focus.
+        place = subprocess.run(["xdotool", "getmouselocation", "--shell"], env=self.environment, check=True, capture_output=True, text=True).stdout
+        subprocess.run(["xdotool", "windowfocus", "--sync", re.search(r"WINDOW=(\d+)", place)[1]], env=self.environment, check=True, timeout=10)
+        subprocess.run(["xdotool", "key", "--repeat", str(times), "--delay", str(int(every * 1000)), key], env=self.environment, check=True)
+
     def shot(self, folder, name):
         if folder and shutil.which("import"):
             folder.mkdir(parents=True, exist_ok=True)

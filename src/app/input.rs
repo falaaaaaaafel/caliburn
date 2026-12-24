@@ -212,6 +212,7 @@ impl App {
             WindowEvent::ModifiersChanged(modifiers) => self.input.borrow_mut().modifiers = modifiers.state(),
             WindowEvent::Focused(focused) => {
                 self.input.borrow_mut().window_focused = *focused;
+                self.calm.focus(*focused, Instant::now());
                 if !focused {
                     self.input.borrow_mut().modifiers = ModifiersState::empty();
                 }

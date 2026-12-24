@@ -103,6 +103,12 @@ def main():
     for port, context in zip((HTTPS, IMPOSTOR), certificates(caliburn.work, caliburn.home)):
         serve(Handler, port, context)
     serve(Handler, HTTP)
+    # What starts instead of another program.
+    tools, started_program = caliburn.work / "bin", caliburn.work / "started"
+    tools.mkdir()
+    (tools / "xdg-open").write_text(f'#!/bin/sh\necho "$1" >> "{started_program}"\n')
+    (tools / "xdg-open").chmod(0o755)
+    caliburn.environment["PATH"] = f"{tools}:{caliburn.environment['PATH']}"
     goto, shot = caliburn.open, lambda name: caliburn.shot(options.screenshots, name)
 
     results = []
@@ -127,6 +133,17 @@ def main():
         wait(lambda: "still here" in reports, 15)
         shot("left")
 
+        goto(f"https://stranger.example:{HTTPS}/hurry.html")
+        time.sleep(3)
+        caliburn.click(680, 300)
+        caliburn.press("Return", times=15, every=0.1)
+        asked = wait(lambda: "hurry" in reports, 5)
+        shot("hurry")
+        hasty = started_program.exists()
+        time.sleep(1.5)
+        caliburn.press("Return")
+        calm = wait(started_program.exists, 5)
+
         page, own = reports[f"stranger.example:{HTTPS}"], reports.get(f"localhost:{HTTP}", {})
         check("an unknown site runs without the compiler", page["speed"] * 5 < own.get("speed", 0), f"{page['speed']} against {own.get('speed')} steps/ms")
         check("an unknown site has no WebAssembly", page["wasm"] == "undefined", page["wasm"])
@@ -147,6 +164,9 @@ def main():
         check("nothing was sent to a server with a false certificate", not [r for r in requests if r[0] == IMPOSTOR], requests)
 
         check("a page cannot open the settings in its own place", "still here" in reports)
+
+        check("a page cannot steal a yes from a key that is being hammered", asked and not hasty, f"asked: {asked}, said yes: {hasty}")
+        check("a calm yes still counts", calm, started_program.read_text() if calm else "nothing was started")
 
         pages = page_processes(alive)
         filtered = lambda pid: "Seccomp:\t2" in alive[pid][1]

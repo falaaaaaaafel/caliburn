@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, Motion, Presence, Chip } from "theme.slint";
+import { Theme, Icons, Icon, IconButton, FilledButton, TonalButton, TextButton, LinearProgress, Switch, TextField, Popover as Sheet, Divider, SegmentedButton, Dialog, DialogKeys, Motion, Presence, Chip } from "theme.slint";
 import { Shell, Popover, MenuRow, PermissionRow, DownloadRow, DetailRow } from "state.slint";
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
@@ -755,12 +755,27 @@ export component PromptDialog inherits Dialog {
     dialog-width: 460px;
     dialog-height: body.preferred-height;
     dismiss => { }
-    init => { if (Shell.prompt.has-input) { field.focus-input(); } else if (Shell.prompt.has-secret) { secret.focus-input(); } else { keys.focus(); } }
-    keys := FocusScope {
-        key-pressed(e) => {
-            if (e.text == Key.Escape) { Shell.prompt-answer(false); return accept; }
-            if (e.text == Key.Return) { Shell.prompt-answer(true); return accept; }
-            reject
+    // The controls in their order; those that this question has no use for take no number.
+    private property <int> secret-at: Shell.prompt.has-input ? 1 : 0;
+    private property <int> remember-at: root.secret-at + (Shell.prompt.has-secret ? 1 : 0);
+    private property <int> reject-at: root.remember-at + (Shell.prompt.has-remember ? 1 : 0);
+    private property <int> accept-at: root.reject-at + (Shell.prompt.reject != "" ? 1 : 0);
+    // Enter says yes, but not to something that cannot be undone.
+    init => {
+        keys.at = Shell.prompt.has-input || Shell.prompt.has-secret ? 0 : Shell.prompt.danger && Shell.prompt.reject != "" ? root.reject-at : root.accept-at;
+        keys.focus();
+        keys.moved();
+    }
+    keys := DialogKeys {
+        stops: root.accept-at + 1;
+        cancelled => { Shell.prompt-answer(false); }
+        moved => {
+            if (Shell.prompt.has-input && self.at == 0) { field.focus-input(); }
+            else if (Shell.prompt.has-secret && self.at == root.secret-at) { secret.focus-input(); }
+        }
+        pressed => {
+            if (Shell.prompt.has-remember && self.at == root.remember-at) { Shell.prompt-remember = !Shell.prompt-remember; }
+            else { Shell.prompt-answer(self.at == root.accept-at); }
         }
         body := VerticalLayout {
             padding: 24px;
@@ -772,18 +787,18 @@ export component PromptDialog inherits Dialog {
                 Text { text: "•"; color: Theme.primary; }
                 Text { text: line; wrap: word-wrap; horizontal-stretch: 1; color: Theme.on-surface; }
             }
-            field := TextField { visible: Shell.prompt.has-input; height: Shell.prompt.has-input ? 44px : 0px; placeholder: Shell.prompt.input-label; text <=> Shell.prompt-input; accepted => { Shell.prompt-answer(true); } }
-            secret := TextField { visible: Shell.prompt.has-secret; height: Shell.prompt.has-secret ? 44px : 0px; placeholder: Shell.prompt.secret-label; secret: true; text <=> Shell.prompt-secret; accepted => { Shell.prompt-answer(true); } }
+            field := TextField { visible: Shell.prompt.has-input; height: Shell.prompt.has-input ? 44px : 0px; placeholder: Shell.prompt.input-label; text <=> Shell.prompt-input; accepted => { Shell.prompt-answer(true); } changed has-focus => { if (self.has-focus) { keys.at = 0; } } }
+            secret := TextField { visible: Shell.prompt.has-secret; height: Shell.prompt.has-secret ? 44px : 0px; placeholder: Shell.prompt.secret-label; secret: true; text <=> Shell.prompt-secret; accepted => { Shell.prompt-answer(true); } changed has-focus => { if (self.has-focus) { keys.at = root.secret-at; } } }
             if Shell.prompt.has-remember: HorizontalLayout {
                 Text { text: "Remember for this site"; horizontal-stretch: 1; vertical-alignment: center; color: Theme.on-surface; }
-                Switch { checked <=> Shell.prompt-remember; }
+                Switch { checked <=> Shell.prompt-remember; ring: keys.seen && keys.at == root.remember-at; }
             }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                if Shell.prompt.reject != "": TextButton { text: Shell.prompt.reject; clicked => { Shell.prompt-answer(false); } }
-                if !Shell.prompt.danger: FilledButton { text: Shell.prompt.accept; clicked => { Shell.prompt-answer(true); } }
-                if Shell.prompt.danger: TextButton { text: Shell.prompt.accept; content-color: Theme.error; clicked => { Shell.prompt-answer(true); } }
+                if Shell.prompt.reject != "": TextButton { text: Shell.prompt.reject; ring: keys.seen && keys.at == root.reject-at; clicked => { Shell.prompt-answer(false); } }
+                if !Shell.prompt.danger: FilledButton { text: Shell.prompt.accept; ring: keys.seen && keys.at == root.accept-at; clicked => { Shell.prompt-answer(true); } }
+                if Shell.prompt.danger: TextButton { text: Shell.prompt.accept; ring: keys.seen && keys.at == root.accept-at; content-color: Theme.error; clicked => { Shell.prompt-answer(true); } }
             }
         }
     }

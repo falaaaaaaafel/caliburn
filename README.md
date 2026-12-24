@@ -10,7 +10,8 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 **Safety**
 
-- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn and tries 21 ways to get out, to spy or to track. All 21 are stopped.
+- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 23 checks pass.
+- **A yes cannot be stolen.** A question from a page takes a yes only after half a second of calm, so a page that makes you hammer on Enter or click twice gains nothing.
 - **No sandbox, no browser.** Where the system does not allow Chromium's sandbox, Caliburn explains how to allow it and does not start. There is no switch to go on without it.
 - **Encryption, or your permission.** Every public site is asked for https. If that fails, Caliburn stops and asks; it never falls back in silence. Your answer counts for that site until you close the browser.
 - **Unknown sites run with less.** Until you bookmark a site, save a login there or say that you trust it, its JavaScript runs without the just-in-time compiler, the part of Chromium that attackers use most. It also may not ask for things like notifications, MIDI or your fonts. Large well-known sites run at full speed from the start.
@@ -38,7 +39,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 | A 720p video and four sleeping tabs | about 610 MB |
 | Most used, while five heavy tabs opened | about 1010 MB |
 | Frames dropped by the video, without a graphics card | none of 299 |
-| A sleeping tab is back after | 0.3 s |
+| A sleeping tab is back after | 0.3 to 0.4 s |
 | Ten more tabs, one after another | all open, nothing ended by Linux |
 
 The pages are made up, but as heavy as real ones. They come from the same computer, so on the internet a tab needs longer to come back. Measured on four cores of a cloud server on 24 December 2026; numbers from a real 2 GB laptop will follow.

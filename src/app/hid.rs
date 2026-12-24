@@ -1,6 +1,6 @@
 //! The WebHID device chooser.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{App, later, model};
 use crate::cef_engine::ViewId;
@@ -50,6 +50,7 @@ impl App {
         let site = caller.site.clone();
         *self.picker.borrow_mut() = Some(Picking { caller, filters, exclusions, rows: Vec::new(), number });
         self.close_popover();
+        self.calm.disturb(Instant::now());
         self.shell().set_hid_selected(0);
         self.shell().set_hid_picker(HidPicker {
             visible: true,
@@ -94,7 +95,7 @@ impl App {
             let group = picker.as_ref()?.rows.get(i)?;
             group.iter().all(|x| hid::accessible(&x.node)).then_some(i)
         });
-        if connect && usable.is_none() {
+        if connect && (usable.is_none() || !self.calm.allows(Instant::now())) {
             return;
         }
         let Some(mut picking) = self.close_picker() else { return };

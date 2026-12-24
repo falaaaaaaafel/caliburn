@@ -301,6 +301,20 @@ export component IconButton inherits Rectangle {
     }
 }
 
+// Shows where the keyboard is.
+export component Ring inherits Rectangle {
+    in property <length> around;
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: root.width + 8px;
+        height: root.height + 8px;
+        border-radius: root.around + 4px;
+        border-width: 2px;
+        border-color: Theme.primary;
+    }
+}
+
 component ButtonBase inherits Rectangle {
     in property <string> text;
     in property <string> icon;
@@ -308,6 +322,8 @@ component ButtonBase inherits Rectangle {
     in property <color> container-color;
     in property <color> content-color;
     in property <color> border-color-normal: transparent;
+    // The keyboard is on this button.
+    in property <bool> ring;
     callback clicked();
 
     height: 40px;
@@ -348,6 +364,8 @@ component ButtonBase inherits Rectangle {
             color: root.enabled ? root.content-color : Theme.on-surface.with-alpha(0.38);
         }
     }
+
+    if root.ring: Ring { around: root.border-radius; }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -426,6 +444,35 @@ export component LinearProgress inherits Rectangle {
 
 // Modal dialog surface (surface-container-high, 28px corners) over a scrim.
 // The scrim fades in while the surface fades and grows into place.
+// The keyboard in a dialog. Tab goes round the dialog's own controls and never to what lies behind.
+export component DialogKeys inherits FocusScope {
+    // How many controls there are, and which one has the keyboard.
+    in property <int> stops: 1;
+    in-out property <int> at;
+    // Tab was pressed: show where the keyboard is.
+    out property <bool> seen;
+    // The keyboard went to the control `at`: text fields take it, for buttons it stays here.
+    callback moved();
+    callback pressed();
+    callback cancelled();
+    private property <bool> back;
+
+    capture-key-pressed(e) => {
+        if (e.text == Key.Escape) { root.cancelled(); return accept; }
+        if (e.text != Key.Tab && e.text != Key.Backtab) { return reject; }
+        root.back = e.text == Key.Backtab || e.modifiers.shift;
+        root.at = Math.mod(root.at + (root.back ? root.stops - 1 : 1), root.stops);
+        root.seen = true;
+        root.focus();
+        root.moved();
+        accept
+    }
+    key-pressed(e) => {
+        if (e.text == Key.Return || e.text == " ") { root.pressed(); return accept; }
+        reject
+    }
+}
+
 export component Dialog inherits Rectangle {
     in property <length> dialog-width: 640px;
     in property <length> dialog-height: 560px;
@@ -505,7 +552,9 @@ export component MenuItem inherits Rectangle {
 export component Switch inherits Rectangle {
     in-out property <bool> checked;
     in property <bool> enabled: true;
+    in property <bool> ring;
     callback toggled(bool);
+    if root.ring: Ring { around: 16px; }
     width: 52px;
     height: 32px;
     border-radius: 16px;

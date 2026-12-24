@@ -1,6 +1,6 @@
 // The WebHID device chooser, the "install as app" confirmation and the bookmark editor.
 import { ScrollView, Spinner } from "std-widgets.slint";
-import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog, Motion } from "theme.slint";
+import { Theme, Icons, Icon, FilledButton, TextButton, TonalButton, TextField, Dialog, DialogKeys, Motion } from "theme.slint";
 import { Shell, HidRow } from "state.slint";
 
 component DeviceRow inherits Rectangle {
@@ -38,10 +38,13 @@ export component WebHidPickerDialog inherits Dialog {
     dialog-height: body.preferred-height;
     dismiss => { }
     init => { keys.focus(); }
-    keys := FocusScope {
+    keys := DialogKeys {
+        stops: 2;
+        at: 1;
+        cancelled => { Shell.hid-answer(false); }
+        pressed => { Shell.hid-answer(self.at == 1); }
         key-pressed(e) => {
-            if (e.text == Key.Escape) { Shell.hid-answer(false); return accept; }
-            if (e.text == Key.Return) { Shell.hid-answer(true); return accept; }
+            if (e.text == Key.Return || e.text == " ") { self.pressed(); return accept; }
             if (e.text == Key.DownArrow && Shell.hid-selected + 1 < root.count) { Shell.hid-selected += 1; return accept; }
             if (e.text == Key.UpArrow && Shell.hid-selected > 0) { Shell.hid-selected -= 1; return accept; }
             reject
@@ -88,8 +91,8 @@ export component WebHidPickerDialog inherits Dialog {
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                TextButton { text: "Cancel"; clicked => { Shell.hid-answer(false); } }
-                FilledButton { text: "Connect"; enabled: root.count > 0 && !root.blocked; clicked => { Shell.hid-answer(true); } }
+                TextButton { text: "Cancel"; ring: keys.seen && keys.at == 0; clicked => { Shell.hid-answer(false); } }
+                FilledButton { text: "Connect"; ring: keys.seen && keys.at == 1; enabled: root.count > 0 && !root.blocked; clicked => { Shell.hid-answer(true); } }
             }
         }
     }
@@ -100,11 +103,11 @@ export component InstallDialog inherits Dialog {
     dialog-height: body.preferred-height;
     dismiss => { Shell.install-answer(false); }
     init => { name.focus-input(); }
-    FocusScope {
-        key-pressed(e) => {
-            if (e.text == Key.Escape) { Shell.install-answer(false); return accept; }
-            reject
-        }
+    keys := DialogKeys {
+        stops: 3;
+        cancelled => { Shell.install-answer(false); }
+        moved => { if (self.at == 0) { name.focus-input(); } }
+        pressed => { Shell.install-answer(self.at == 2); }
         body := VerticalLayout {
             padding: 24px;
             spacing: 16px;
@@ -128,15 +131,15 @@ export component InstallDialog inherits Dialog {
                     alignment: center;
                     spacing: 6px;
                     horizontal-stretch: 1;
-                    name := TextField { placeholder: "App name"; text <=> Shell.install-name; accepted => { Shell.install-answer(true); } }
+                    name := TextField { placeholder: "App name"; text <=> Shell.install-name; accepted => { Shell.install-answer(true); } changed has-focus => { if (self.has-focus) { keys.at = 0; } } }
                     Text { text: Shell.install.url; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.on-surface-variant; }
                 }
             }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                TextButton { text: "Cancel"; clicked => { Shell.install-answer(false); } }
-                FilledButton { text: "Install"; enabled: Shell.install-name != "" && !Shell.install.loading; clicked => { Shell.install-answer(true); } }
+                TextButton { text: "Cancel"; ring: keys.seen && keys.at == 1; clicked => { Shell.install-answer(false); } }
+                FilledButton { text: "Install"; ring: keys.seen && keys.at == 2; enabled: Shell.install-name != "" && !Shell.install.loading; clicked => { Shell.install-answer(true); } }
             }
         }
     }
@@ -148,24 +151,26 @@ export component BookmarkDialog inherits Dialog {
     dismiss => { Shell.bookmark-answer(false); }
     // Typing replaces the old name.
     init => { name.focus-input(); name.select-all(); }
-    FocusScope {
-        key-pressed(e) => {
-            if (e.text == Key.Escape) { Shell.bookmark-answer(false); return accept; }
-            if (e.text == Key.Return) { Shell.bookmark-answer(true); return accept; }
-            reject
+    keys := DialogKeys {
+        stops: 4;
+        cancelled => { Shell.bookmark-answer(false); }
+        moved => {
+            if (self.at == 0) { name.focus-input(); }
+            else if (self.at == 1) { address.focus-input(); }
         }
+        pressed => { Shell.bookmark-answer(self.at == 3); }
         body := VerticalLayout {
             padding: 24px;
             spacing: 14px;
             Text { text: Shell.bookmark-edit.title; font-size: 20px; color: Theme.on-surface; }
-            name := TextField { placeholder: "Name"; text <=> Shell.bookmark-name; accepted => { Shell.bookmark-answer(true); } }
-            TextField { placeholder: "URL"; text <=> Shell.bookmark-url; accepted => { Shell.bookmark-answer(true); } }
+            name := TextField { placeholder: "Name"; text <=> Shell.bookmark-name; accepted => { Shell.bookmark-answer(true); } changed has-focus => { if (self.has-focus) { keys.at = 0; } } }
+            address := TextField { placeholder: "URL"; text <=> Shell.bookmark-url; accepted => { Shell.bookmark-answer(true); } changed has-focus => { if (self.has-focus) { keys.at = 1; } } }
             if Shell.bookmark-error != "": Text { text: Shell.bookmark-error; wrap: word-wrap; font-size: Theme.label-md; color: Theme.error; }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                TextButton { text: "Cancel"; clicked => { Shell.bookmark-answer(false); } }
-                FilledButton { text: "Save"; enabled: Shell.bookmark-url != ""; clicked => { Shell.bookmark-answer(true); } }
+                TextButton { text: "Cancel"; ring: keys.seen && keys.at == 2; clicked => { Shell.bookmark-answer(false); } }
+                FilledButton { text: "Save"; ring: keys.seen && keys.at == 3; enabled: Shell.bookmark-url != ""; clicked => { Shell.bookmark-answer(true); } }
             }
         }
     }

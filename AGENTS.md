@@ -76,6 +76,8 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 
 ### UI
 
+Dialogs handle their keys with `DialogKeys` (`ui/theme.slint`): Tab stays inside, and the first choice for something that cannot be undone is no. A question that a page can bring up accepts a yes only if `App::calm` allows it (`app/prompts.rs`).
+
 `ui/app.slint` is compiled by `build.rs`. The `Shell` global in `ui/state.slint` is the whole Rust ↔ Slint interface; callbacks are wired in `app/input.rs`. Lists (tabs, downloads, media cards) are `VecModel`s updated row by row, because replacing a model destroys animations, focus and drags.
 
 ### Rendering

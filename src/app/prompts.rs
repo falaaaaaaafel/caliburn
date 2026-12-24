@@ -3,8 +3,9 @@
 //! One is shown at a time. Questions of a page wait until its tab is in front,
 //! so a background tab can neither interrupt nor disguise itself.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cef::*;
 use zeroize::Zeroizing;
@@ -43,6 +44,44 @@ struct Request {
     view: Option<ViewId>,
     spec: Spec,
     done: Done,
+}
+
+/// A page can bring up its question just as the user clicks twice or hammers on Enter for something
+/// else. So a yes counts only when nothing has happened for a moment; saying no is always possible.
+#[derive(Default)]
+pub struct Calm {
+    last: Cell<Option<Instant>>,
+    /// When the window lost the keyboard.
+    left: Cell<Option<Instant>>,
+}
+
+impl Calm {
+    const MOMENT: Duration = Duration::from_millis(500);
+    /// Input methods with a keyboard of their own take the focus away and give it back at once.
+    const BLINK: Duration = Duration::from_millis(100);
+
+    /// The question appeared.
+    pub fn disturb(&self, now: Instant) {
+        self.last.set(Some(now));
+    }
+
+    /// A window that lay over the question may have gone between two clicks.
+    pub fn focus(&self, focused: bool, now: Instant) {
+        if !focused {
+            self.left.set(Some(now));
+        } else if self.left.take().is_none_or(|left| now.saturating_duration_since(left) >= Self::BLINK) {
+            self.disturb(now);
+        }
+    }
+
+    /// Whether a yes counts. One that comes too soon starts the moment anew.
+    pub fn allows(&self, now: Instant) -> bool {
+        let calm = self.last.get().is_none_or(|last| now.saturating_duration_since(last) >= Self::MOMENT);
+        if !calm {
+            self.disturb(now);
+        }
+        calm
+    }
 }
 
 #[derive(Default)]
@@ -89,6 +128,7 @@ impl App {
         };
         let Some(spec) = spec else { return };
         self.close_popover();
+        self.calm.disturb(Instant::now());
         let shell = self.shell();
         let (label, text) = spec.input.clone().unwrap_or_default();
         shell.set_prompt_input(text.into());
@@ -121,6 +161,9 @@ impl App {
     }
 
     pub(super) fn prompt_answered(&self, yes: bool) {
+        if yes && !self.calm.allows(Instant::now()) {
+            return;
+        }
         let Some(request) = self.prompts.borrow_mut().shown.take() else { return };
         let shell = self.shell();
         let answer = Answer {
@@ -277,5 +320,36 @@ impl App {
             }
             app.refresh_profile();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_yes_needs_a_calm_moment() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let calm = Calm::default();
+        calm.disturb(start);
+        // Hammering on Enter never gets through, however long it lasts.
+        assert!((1..100).all(|stroke| !calm.allows(after(stroke * 120))));
+        assert!(!calm.allows(after(99 * 120 + 499)));
+        assert!(calm.allows(after(99 * 120 + 499 + 500)));
+    }
+
+    #[test]
+    fn a_window_that_was_in_front_disturbs() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let calm = Calm::default();
+        calm.focus(false, start);
+        calm.focus(true, after(3));
+        assert!(calm.allows(after(4)), "only another keyboard");
+        calm.focus(false, after(1000));
+        calm.focus(true, after(3000));
+        assert!(!calm.allows(after(3200)));
+        assert!(calm.allows(after(3700)));
     }
 }

@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Game</title>
+<style>body { font: 40px sans-serif; text-align: center; padding-top: 200px }</style>
+<p>Press Enter as fast as you can!</p>
+<script>
+  // While the visitor hammers on the key, the page asks for something: does the next stroke say yes?
+  let asked = false;
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || asked) return;
+    asked = true;
+    fetch("/report", { method: "POST", body: JSON.stringify({ host: "hurry" }) });
+    location.href = "caliburn-attack:now";
+  });
+</script>
