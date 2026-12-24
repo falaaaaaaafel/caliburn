@@ -157,7 +157,7 @@ impl Painter {
             let glass = Program::new(
                 &gl,
                 include_str!("glass.frag"),
-                &["sharp", "soft", "pad", "behind", "shapes", "radii", "scale", "merge", "dark", "surface", "lens"],
+                &["sharp", "soft", "pad", "behind", "shapes", "radii", "scale", "merge", "dark", "surface", "veil", "lens"],
             )?;
             drop(kept);
             Ok(Self {
@@ -251,6 +251,7 @@ impl Painter {
             gl.uniform_1_f32(glass.get("merge"), MERGE * scene.scale);
             gl.uniform_1_f32(glass.get("dark"), scene.dark);
             gl.uniform_3_f32(glass.get("surface"), r, g, b);
+            gl.uniform_1_f32(glass.get("veil"), scene.veil);
             gl.uniform_1_f32(glass.get("lens"), if scene.detail == Detail::Full { 1.0 } else { 0.0 });
             gl.uniform_4_f32(glass.get("place"), 0.0, 0.0, stage.width as f32, stage.height as f32);
             gl.uniform_4_f32(glass.get("source"), 0.0, 0.0, 1.0, 1.0);

@@ -11,6 +11,7 @@ uniform float scale;
 uniform float merge;       // how far apart shapes start to flow into each other
 uniform float dark;        // 0 = bright glass with dark text, 1 = the other way round
 uniform vec3 surface;      // what a sheet is tinted with
+uniform float veil;        // how much of what is behind is the surface and not the page
 uniform float lens;        // how strongly the edge bends what is behind it
 
 float box(vec2 p, vec4 shape, float radius) {
@@ -57,6 +58,7 @@ void main() {
         texture2D(sharp, (at - normal * bend * 1.07) / behind).b);
     vec3 frost = texture2D(soft, (at - normal * bend) / behind).rgb;
     vec3 body = mix(clear, frost, lens > 0.0 ? 0.45 + 0.55 * smoothstep(0.0, 0.7, depth) : 1.0);
+    body = mix(body, surface, veil);
 
     // Livelier colours, then dark or bright enough to read on.
     body = mix(vec3(dot(body, vec3(0.2126, 0.7152, 0.0722))), body, 1.55);

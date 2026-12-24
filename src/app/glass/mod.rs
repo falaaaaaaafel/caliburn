@@ -51,6 +51,10 @@ pub struct Scene {
     pub dark: f32,
     /// The theme's surface: tints sheets, and is behind everything where there is no page.
     pub surface: [f32; 3],
+    /// From 0, the page is behind the bar, to 1, only the surface is.
+    pub veil: f32,
+    /// While one page makes room for another: how far the old one is from its place, and the new one.
+    pub turn: Option<[[f32; 2]; 2]>,
     pub detail: Detail,
 }
 
@@ -60,6 +64,20 @@ struct Page {
     frame: Frame,
     x: f32,
     y: f32,
+}
+
+/// The pages behind the stage while the old one makes room for the new one, from left to right.
+fn turned(turn: [[f32; 2]; 2], mut old: Page, mut new: Page, stage: Stage) -> Vec<Page> {
+    for (page, [x, y]) in [&mut old, &mut new].into_iter().zip(turn) {
+        page.x += x;
+        page.y += y;
+    }
+    if turn[0][0] != turn[1][0] {
+        return if old.x < new.x { vec![old, new] } else { vec![new, old] };
+    }
+    // One lies on the other: the one that is still or already lower than its place is on top.
+    let (top, under) = if turn[1][1] > 0.0 { (new, old) } else { (old, new) };
+    vec![if top.y < stage.y as f32 { top } else { under }]
 }
 
 /// The part of the window the picture covers, in whole pixels.
@@ -101,6 +119,8 @@ pub struct Picture {
 #[derive(Default)]
 pub struct Glass {
     pages: RefCell<[Option<Page>; 2]>,
+    /// The page that makes room for the first one.
+    leaving: RefCell<Option<Page>>,
     /// Counts the frames of the pages.
     serial: Cell<u64>,
     painter: RefCell<Option<gpu::Painter>>,
@@ -160,6 +180,15 @@ impl Glass {
         }
     }
 
+    /// The page in the first pane is about to make room for another one.
+    pub fn page_leaves(&self) {
+        *self.leaving.borrow_mut() = self.pages.borrow()[0].clone();
+    }
+
+    pub fn page_has_left(&self) {
+        self.leaving.borrow_mut().take();
+    }
+
     /// Is the graphics card a real one? Drawing with the processor is slow enough without a lens.
     pub fn best_detail(&self) -> Detail {
         if self.painter.borrow().as_ref().is_some_and(|p| p.is_hardware) { Detail::Full } else { Detail::Simple }
@@ -168,17 +197,23 @@ impl Glass {
     /// The picture for `scene`, unless it is the one from last time.
     pub fn draw(&self, scene: &Scene) -> Option<Picture> {
         let serial = self.serial.get();
-        let measure = self.brightness.borrow().is_due(serial);
+        // Behind a veil the page makes no difference.
+        let veiled = scene.veil >= 1.0;
+        let measure = !veiled && self.brightness.borrow().is_due(serial);
         let (page_is_new, scene_is_new) = match &*self.drawn.borrow() {
             Some((old, drawn)) => (*old != serial, drawn != scene),
             None => (true, true),
         };
-        if !scene_is_new && !measure && (!page_is_new || self.rest(scene).is_some()) {
+        if !scene_is_new && !measure && (veiled || !page_is_new || self.rest(scene).is_some()) {
             return None;
         }
         let stage = Stage::around(scene)?;
         let pages = self.pages.borrow();
-        let shown: Vec<&Page> = pages.iter().flatten().collect();
+        let mut shown: Vec<Page> = pages.iter().flatten().cloned().collect();
+        if let (Some(turn), Some(old), Some(new)) = (scene.turn, self.leaving.borrow().clone(), pages[0].clone()) {
+            shown = turned(turn, old, new, stage);
+        }
+        let shown: Vec<&Page> = shown.iter().collect();
         let textures = shown.iter().all(|p| matches!(p.frame, Frame::Texture { .. }));
         let mut painter = self.painter.borrow_mut();
         let (image, brightness) = match painter.as_mut().filter(|_| textures) {
@@ -204,7 +239,7 @@ impl Glass {
     /// Something of the page was left for later: how much later?
     pub fn unfinished(&self, scene: &Scene) -> Option<Duration> {
         let serial = self.serial.get();
-        Stage::around(scene)?;
+        Stage::around(scene).filter(|_| scene.veil < 1.0)?;
         if self.drawn.borrow().as_ref().is_some_and(|(drawn, _)| *drawn != serial) {
             return Some(self.rest(scene).unwrap_or_default());
         }
@@ -264,7 +299,7 @@ mod tests {
     pub(super) fn scene() -> Scene {
         let none = Shape::default();
         let pill = Shape { x: 100.0, y: 200.0, width: 300.0, height: 48.0, radius: 24.0 };
-        Scene { shapes: [none, pill, none, none], scale: 1.0, dark: 1.0, surface: [0.1; 3], detail: Detail::Simple }
+        Scene { shapes: [none, pill, none, none], scale: 1.0, dark: 1.0, surface: [0.1; 3], veil: 0.0, turn: None, detail: Detail::Simple }
     }
 
     #[test]
@@ -279,6 +314,22 @@ mod tests {
         assert!(stage.x + stage.width >= 610 && stage.y + stage.height >= 278);
         scene.shapes = Default::default();
         assert_eq!(Stage::around(&scene), None);
+    }
+
+    #[test]
+    fn the_glass_shows_the_page_that_is_behind_it_on_the_way() {
+        let page = |width| Page { frame: Frame::Pixels(slint::SharedPixelBuffer::new(width, 1)), x: 0.0, y: 40.0 };
+        let stage = Stage { x: 0, y: 700, width: 100, height: 60 };
+        let behind = |turn| turned(turn, page(1), page(2), stage).iter().map(|p| (p.frame.size().0, p.x, p.y)).collect::<Vec<_>>();
+        // Side by side, to either side: both, from left to right.
+        assert_eq!(behind([[-300.0, 0.0], [700.0, 0.0]]), [(1, -300.0, 40.0), (2, 700.0, 40.0)]);
+        assert_eq!(behind([[300.0, 0.0], [-700.0, 0.0]]), [(2, -700.0, 40.0), (1, 300.0, 40.0)]);
+        // The new one rises: only from the moment it reaches the glass.
+        assert_eq!(behind([[0.0, 0.0], [0.0, 720.0]]), [(1, 0.0, 40.0)]);
+        assert_eq!(behind([[0.0, 0.0], [0.0, 500.0]]), [(2, 0.0, 540.0)]);
+        // The old one falls: until it is below.
+        assert_eq!(behind([[0.0, 0.0], [0.0, 0.0]]), [(1, 0.0, 40.0)]);
+        assert_eq!(behind([[0.0, 720.0], [0.0, 0.0]]), [(2, 0.0, 40.0)]);
     }
 
     #[test]
@@ -311,6 +362,12 @@ mod tests {
         assert!(glass.draw(&scene()).is_none());
         assert!(glass.draw(&Scene { dark: 0.5, ..scene() }).is_some());
         assert_eq!(glass.unfinished(&Scene { dark: 0.5, ..scene() }), None);
+        // Behind a veil it may change as it likes.
+        let veiled = Scene { veil: 1.0, ..scene() };
+        assert!(glass.draw(&veiled).is_some());
+        glass.set_page(0, None, None);
+        assert!(glass.draw(&veiled).is_none() && glass.unfinished(&veiled).is_none());
+        assert!(glass.draw(&scene()).is_some());
     }
 
     #[test]

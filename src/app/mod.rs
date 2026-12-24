@@ -4,12 +4,13 @@
 //! Rule for the `RefCell`s: borrow, copy out what is needed, release, and only
 //! then talk to the UI or to another part of the app.
 
-mod address;
+pub mod address;
 pub mod api;
 mod apps;
 mod bar;
 pub mod bookmarks;
 mod capture;
+mod cards;
 mod commands;
 mod engine_events;
 mod extensions;
@@ -34,17 +35,17 @@ mod window_state;
 mod windows;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use slint::private_unstable_api::re_exports::MouseCursorInner;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::cef_engine::{View, ViewId, cdp, surface};
-use crate::config::{Config, ThemeMode};
+use crate::config::{Config, TabLayout, ThemeMode};
 use crate::extensions::manager::TabInfo;
 use crate::services::{self, Services};
 use crate::system::tab_icons;
@@ -121,6 +122,11 @@ pub struct App {
     editing_group: Cell<strip::GroupId>,
     closed: RefCell<Vec<Closed>>,
     suggestions: RefCell<omnibox::Suggestions>,
+    cards: cards::Cards,
+    /// What the first pane shows, and what it showed before for as long as that is still in sight:
+    /// a picture on the screen needs its page's textures.
+    last_view: RefCell<Option<surface::Surface>>,
+    turned: RefCell<VecDeque<Option<surface::Surface>>>,
     glass: Rc<glass::Glass>,
     reading: Cell<bar::Reading>,
     /// When the page in front was last asked what it has at the bottom.
@@ -201,17 +207,17 @@ fn rgb(hex: &str) -> slint::Color {
 
 /// What a new window shows.
 pub enum Start {
-    /// The full browser, with an address from the command line.
-    Browser(Option<String>),
+    /// The full browser, with what was asked for on the command line.
+    Browser(Vec<String>),
     /// One site, as an installed app.
     App(String),
 }
 
 /// Open a window and show it. The engine must be running.
 pub fn create(services: &'static Services, start: Start) -> Result<()> {
-    let (url, app) = match start {
-        Start::Browser(url) => (url, None),
-        Start::App(url) => (None, Some(apps::app_for(&url))),
+    let (urls, app) = match start {
+        Start::Browser(urls) => (urls, None),
+        Start::App(url) => (Vec::new(), Some(apps::app_for(&url))),
     };
     // Wayland app_id / X11 class, read when the window is made: matches the desktop entry.
     let app_id = app.as_ref().map_or(crate::system::desktop::APP_ID, |a| a.id.as_str());
@@ -254,6 +260,9 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         editing_group: Cell::new(0),
         closed: RefCell::default(),
         suggestions: RefCell::default(),
+        cards: cards::Cards::default(),
+        last_view: RefCell::default(),
+        turned: RefCell::default(),
         glass: Rc::default(),
         reading: Cell::default(),
         asked_bottom: Cell::default(),
@@ -272,7 +281,7 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         fitted: Cell::new(false),
         session_pending: Cell::new(false),
         quitting: Cell::new(false),
-        waiting_urls: RefCell::new(url.into_iter().collect()),
+        waiting_urls: RefCell::new(urls),
         geometry_timer: slint::Timer::default(),
         fullscreen_goal: Cell::new(false),
         fullscreen_asked: Cell::new(false),
@@ -300,7 +309,7 @@ pub fn open_app_window(url: &str) {
 fn in_browser<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
     let browser = || windows::all().into_iter().find(|a| !a.is_app());
     if browser().is_none()
-        && let Err(err) = create(services::get(), Start::Browser(None))
+        && let Err(err) = create(services::get(), Start::Browser(Vec::new()))
     {
         notify_error(format!("Caliburn's window could not be opened: {err:#}"));
     }
@@ -327,7 +336,7 @@ fn relaunched(mut args: Vec<String>, app: Option<String>) {
         if args.is_empty() && was_open {
             browser.new_tab();
         }
-        for url in args {
+        for url in address::from_command_line(args) {
             if browser.ready.get() { browser.open_typed(&url) } else { browser.waiting_urls.borrow_mut().push(url) }
         }
         browser.raise();
@@ -366,6 +375,7 @@ impl App {
         self.restore_geometry();
         let shell = self.shell();
         shell.set_tabs(self.rows.clone().into());
+        shell.set_deck(self.cards.model().into());
         shell.set_panes(self.panes.clone().into());
         shell.set_frames(self.frames.clone().into());
         shell.set_bookmarks(self.bookmarks.clone().into());
@@ -403,6 +413,8 @@ impl App {
         }
         let id = self.id;
         let (glass, ui) = (self.glass.clone(), self.ui.as_weak());
+        // For work on the animations: how long each frame takes, and how long after the last one it is done.
+        let mut frames = std::env::var_os("CALIBURN_FRAMES").map(|_| (Instant::now(), Instant::now()));
         if let Err(err) = self.ui.window().set_rendering_notifier(move |state, api| match state {
             slint::RenderingState::RenderingSetup => {
                 surface::init_shared_context(id);
@@ -410,8 +422,17 @@ impl App {
                 windows::on_window(id, App::graphics_ready);
             }
             slint::RenderingState::BeforeRendering => {
+                if let Some((began, _)) = &mut frames {
+                    *began = Instant::now();
+                }
                 if let Some(ui) = ui.upgrade() {
                     bar::draw_glass(&ui, &glass);
+                }
+            }
+            slint::RenderingState::AfterRendering => {
+                if let Some((began, last)) = &mut frames {
+                    eprintln!("frame {} ms, {} ms after the last", began.elapsed().as_millis(), last.elapsed().as_millis());
+                    *last = Instant::now();
                 }
             }
             slint::RenderingState::RenderingTeardown => glass.tear_down(),
@@ -538,7 +559,8 @@ impl App {
         self.views().iter().for_each(cdp::refresh_color_scheme);
 
         let shell = self.shell();
-        shell.set_vertical(config.appearance.vertical_tabs);
+        shell.set_vertical(config.appearance.tab_layout == TabLayout::Side);
+        shell.set_strip(config.appearance.tab_layout == TabLayout::Top);
         shell.set_compact(config.appearance.compact_tabs);
         shell.set_csd(!config.appearance.system_title_bar);
         self.ui.global::<Theme>().set_still(!config.appearance.animations);
@@ -928,17 +950,17 @@ impl App {
         self.session_changed();
     }
 
-    fn sync_tabs(&self) {
+    /// The strip's rows, or only those that have `filter` in their title or address.
+    fn tab_rows(&self, filter: &str) -> Vec<TabRow> {
         let strip = self.strip.borrow();
-        let filter = if self.shell().get_vertical() { self.shell().get_tab_filter() } else { SharedString::new() };
         let shown = strip.panes();
         let color = |group: Option<i32>| {
             let index = group.and_then(|g| strip.group(g)).map_or(0, |g| g.color);
             let (r, g, b) = strip::GROUP_COLORS[index % strip::GROUP_COLORS.len()];
             slint::Color::from_rgb_u8(r, g, b)
         };
-        let rows: Vec<TabRow> = strip
-            .rows(&filter)
+        strip
+            .rows(filter)
             .into_iter()
             .filter_map(|row| match row {
                 strip::Row::Group(id) => {
@@ -980,7 +1002,16 @@ impl App {
                     })
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn sync_tabs(&self) {
+        let shell = self.shell();
+        // While the cards are open the filter is theirs.
+        let filter = if shell.get_vertical() && !self.cards.is_open() { shell.get_tab_filter() } else { SharedString::new() };
+        let rows = self.tab_rows(&filter);
+        let strip = self.strip.borrow();
+        shell.set_tab_count(strip.tabs.len() as i32);
         let infos = strip
             .tabs
             .iter()
@@ -1001,9 +1032,12 @@ impl App {
             .collect();
         drop(strip);
         let rows = tab_rows::keep_leaving(&self.rows, rows, &self.leaving.borrow());
-        self.shell().set_pinned_count(rows.iter().filter(|r| r.pinned && !r.closing).count() as i32);
-        self.shell().set_closing_tabs(rows.iter().filter(|r| r.closing).count() as i32);
+        shell.set_pinned_count(rows.iter().filter(|r| r.pinned && !r.closing).count() as i32);
+        shell.set_closing_tabs(rows.iter().filter(|r| r.closing).count() as i32);
         tab_rows::update(&self.rows, rows);
+        if self.cards.is_open() {
+            self.deal_cards();
+        }
         if !self.is_app() {
             self.services.extensions.set_tabs(infos);
         }

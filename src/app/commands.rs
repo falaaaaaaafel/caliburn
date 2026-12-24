@@ -6,6 +6,7 @@ use slint::ComponentHandle;
 use super::strip::{Tab, TabId};
 use super::{App, in_browser, menus, on_ui_thread};
 use crate::cef_engine::cdp;
+use crate::config::TabLayout;
 use crate::sites;
 use crate::ui::Popover;
 
@@ -28,7 +29,7 @@ impl App {
                 });
             }
             "close-tab" => self.quit(),
-            "split" | "toggle-vertical" | "toggle-bookmarks-bar" | "search-tabs" | "focus-omnibox" | "home" | "bookmark" => {}
+            "split" | "tabs-beside" | "toggle-bookmarks-bar" | "cards" | "focus-omnibox" | "home" | "bookmark" => {}
             _ => return false,
         }
         true
@@ -42,6 +43,18 @@ impl App {
         if self.is_app() && self.app_command(name) {
             return;
         }
+        if self.cards.is_open() {
+            match name {
+                "close-tab" => return self.cards_command("card-close"),
+                "next-tab" => return self.card_step(1),
+                "previous-tab" => return self.card_step(-1),
+                // These make sense over the cards, or bring a page to the front themselves.
+                "new-tab" | "reopen-tab" | "mute-tab" | "quit" | "fullscreen" | "page-focus" | "omnibox-left" | "close-popover" | "menu" => {}
+                name if name.starts_with("card") || name.starts_with("window-") => {}
+                // Everything else is about the page.
+                _ => self.close_cards(),
+            }
+        }
         let with_browser = |f: fn(&cef::Browser)| {
             if let Some(view) = self.active_view() {
                 view.with_host(move |browser, _| f(browser));
@@ -50,6 +63,7 @@ impl App {
         match name {
             "page-focus" => self.page_focus_changed(),
             "new-tab" => self.new_tab(),
+            "cards" | "cards-escape" | "card-open" | "card-close" => self.cards_command(name),
             "install-app" => self.install_app(),
             "manage-apps" => self.open_page("settings/#apps"),
             "open-in-browser" => self.open_in_browser(),
@@ -135,12 +149,9 @@ impl App {
             "open-file" => self.open_file(),
 
             "toggle-bookmarks-bar" => self.services.update_config(|c| c.general.show_bookmarks_bar = !c.general.show_bookmarks_bar),
-            "toggle-vertical" => self.services.update_config(|c| c.appearance.vertical_tabs = !c.appearance.vertical_tabs),
-            "search-tabs" => {
-                if !self.shell().get_vertical() {
-                    self.command("toggle-vertical");
-                }
-            }
+            "tabs-beside" => self.services.update_config(|c| {
+                c.appearance.tab_layout = if c.appearance.tab_layout == TabLayout::Side { TabLayout::default() } else { TabLayout::Side };
+            }),
             "save-vertical-width" => {
                 let width = self.shell().get_vertical_width() as u32;
                 self.services.update_config(|c| c.appearance.vertical_tabs_width = width);

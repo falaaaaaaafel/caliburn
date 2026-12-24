@@ -404,6 +404,27 @@ impl Surface {
         self.0.lock().ok()?.frame.clone()
     }
 
+    /// The newest frame, made small enough for the tab's card. CEF's UI thread only.
+    pub fn small(&self) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+        let state = self.0.lock().ok()?;
+        let frame = state.frame.as_ref()?;
+        let (width, height) = card_size(frame.size())?;
+        let id = match frame {
+            Frame::Pixels(buffer) => return Some(shrink(buffer, width, height)),
+            Frame::Texture { id, .. } => *id,
+        };
+        // Copying ignores a texture's swizzle, so the colours are put right afterwards.
+        let swizzled = state.slots.iter().any(|s| s.swizzled && s.texture.is_some_and(|t| t.0 == id));
+        let from = frame.size();
+        let pixels = state.owner.as_ref()?.with_current(|gl| unsafe { read_small(gl, glow::NativeTexture(id), from, (width, height)) }).flatten()?;
+        let mut small = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+        for (out, rgba) in small.make_mut_slice().iter_mut().zip(pixels.as_chunks::<4>().0) {
+            let (r, b) = if swizzled { (rgba[2], rgba[0]) } else { (rgba[0], rgba[2]) };
+            *out = Rgba8Pixel { r, g: rgba[1], b, a: 255 };
+        }
+        Some(small)
+    }
+
     /// Forget the current frame (a closed drop-down list, a sleeping tab).
     pub fn clear(&self) {
         if let Ok(mut state) = self.0.lock() {
@@ -604,6 +625,87 @@ impl Drop for State {
     }
 }
 
+/// How wide the picture on a tab's card is at most: sharp enough on a dense screen, and little to keep.
+const CARD_WIDTH: u32 = 640;
+
+/// The size of the picture of a frame; `None` if there is nothing to see on it.
+fn card_size((width, height): (u32, u32)) -> Option<(u32, u32)> {
+    if width < 8 || height < 8 {
+        return None;
+    }
+    let small = width.min(CARD_WIDTH);
+    Some((small, (u64::from(height) * u64::from(small) / u64::from(width)).clamp(1, 4096) as u32))
+}
+
+/// Every pixel of the small picture is the mean of those it stands for.
+fn shrink(from: &SharedPixelBuffer<Rgba8Pixel>, width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
+    let (from_width, from_height) = (from.width() as usize, from.height() as usize);
+    let pixels = from.as_slice();
+    let mut small = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let span = |at: usize, to: usize, from: usize| {
+        let start = at * from / to;
+        start..((at + 1) * from / to).clamp(start + 1, from)
+    };
+    for (index, out) in small.make_mut_slice().iter_mut().enumerate() {
+        let (columns, rows) = (span(index % width as usize, width as usize, from_width), span(index / width as usize, height as usize, from_height));
+        let count = (columns.len() * rows.len()) as u32;
+        let mut sum = [0u32; 3];
+        for row in rows {
+            for p in &pixels[row * from_width..][columns.clone()] {
+                for (sum, value) in sum.iter_mut().zip([p.r, p.g, p.b]) {
+                    *sum += u32::from(value);
+                }
+            }
+        }
+        let [r, g, b] = sum.map(|s| (s / count) as u8);
+        *out = Rgba8Pixel { r, g, b, a: 255 };
+    }
+    small
+}
+
+/// Halve the texture until it is nearly small enough, then read it. Halving takes the mean of every
+/// four pixels; one big step would skip most of them.
+unsafe fn read_small(gl: &glow::Context, texture: glow::Texture, from: (u32, u32), to: (u32, u32)) -> Option<Vec<u8>> {
+    unsafe {
+        let (reader, writer) = (gl.create_framebuffer().ok()?, gl.create_framebuffer().ok()?);
+        let (mut source, mut size) = (texture, from);
+        let mut made = Vec::new();
+        let mut done = false;
+        while !done {
+            let next = if size.0 > 2 * to.0 { (size.0.div_ceil(2), size.1.div_ceil(2)) } else { to };
+            let Some(target) = gl.create_texture().ok() else { break };
+            made.push(target);
+            gl.bind_texture(glow::TEXTURE_2D, Some(target));
+            let empty = glow::PixelUnpackData::Slice(None);
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, next.0 as i32, next.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, empty);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            for (kind, framebuffer, texture) in [(glow::READ_FRAMEBUFFER, reader, source), (glow::DRAW_FRAMEBUFFER, writer, target)] {
+                gl.bind_framebuffer(kind, Some(framebuffer));
+                gl.framebuffer_texture_2d(kind, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            }
+            if [glow::READ_FRAMEBUFFER, glow::DRAW_FRAMEBUFFER].into_iter().any(|kind| gl.check_framebuffer_status(kind) != glow::FRAMEBUFFER_COMPLETE) {
+                break;
+            }
+            let [w, h, next_w, next_h] = [size.0, size.1, next.0, next.1].map(|v| v as i32);
+            gl.blit_framebuffer(0, 0, w, h, 0, 0, next_w, next_h, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            done = next == to;
+            (source, size) = (target, next);
+        }
+        let pixels = done.then(|| {
+            let mut pixels = vec![0; to.0 as usize * to.1 as usize * 4];
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(writer));
+            gl.read_pixels(0, 0, to.0 as i32, to.1 as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+            pixels
+        });
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+        gl.delete_framebuffer(reader);
+        gl.delete_framebuffer(writer);
+        made.into_iter().for_each(|texture| gl.delete_texture(texture));
+        pixels
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,6 +731,22 @@ mod tests {
         assert_eq!((p.as_slice()[0].r, p.as_slice()[0].g, p.as_slice()[0].b), (3, 2, 1));
         surface.clear();
         assert!(surface.frame().is_none());
+    }
+
+    #[test]
+    fn the_small_picture_keeps_shape_and_colours() {
+        assert_eq!(card_size((1366, 768)), Some((640, 359)));
+        assert_eq!(card_size((300, 900)), Some((300, 900)), "never larger than the page");
+        assert_eq!(card_size((1366, 2)), None);
+        let surface = Surface::default();
+        assert!(surface.small().is_none(), "nothing has been drawn yet");
+        // The left half is red, the right half blue; in BGRA.
+        let pixels: Vec<u8> = (0..1280 * 100).flat_map(|i| if i % 1280 < 640 { [0, 0, 200, 255] } else { [90, 0, 0, 255] }).collect();
+        surface.paint(&pixels, 1280, 100, &[]);
+        let small = surface.small().unwrap();
+        assert_eq!((small.width(), small.height()), (640, 50));
+        let at = |x: usize| small.as_slice()[640 * 20 + x];
+        assert_eq!((at(10).r, at(10).b, at(630).r, at(630).b), (200, 0, 0, 90));
     }
 
     fn solid(value: u8) -> Vec<u8> {

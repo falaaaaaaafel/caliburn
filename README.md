@@ -1,5 +1,7 @@
 # Caliburn
 
+[![Tests, attacks and memory](https://github.com/falaaaaaaafel/caliburn/actions/workflows/check.yml/badge.svg)](https://github.com/falaaaaaaafel/caliburn/actions/workflows/check.yml)
+
 A web browser for Linux, written in Rust, that puts your safety first and still runs on a laptop with 2 GB of memory.
 
 > **Early development.** There is no release yet. What is listed under "Works today" is in the code and tested; everything else is a plan.
@@ -29,10 +31,18 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - It costs nothing while nothing moves. On battery or without a graphics card the glass gets simpler by itself; both the glass and the animations can be turned off.
 - Where a page needs its lower edge, such as the text field of a chat, the page ends above the bar.
 
+**Tabs**
+
+- All tabs lie side by side as cards. The page you are on shrinks into its card, and the card you choose grows into the page; you can turn round half way.
+- Drag a card to move it, type to search, or use the arrow keys. `Ctrl+Shift+A` or the number in the bar opens the cards.
+- Two fingers to the side on the address bar turn to the tab beside this one. A new tab rises from below, a closed one falls away.
+- A sleeping tab keeps a small picture of itself, so its card is never empty. The pictures stay in memory and are gone when you close Caliburn. The page with your passwords never gets one.
+- If you like a strip at the top or a list at the side better, choose it in the settings.
+
 **2 GB of memory**
 
 - On a computer with 2 GB, only the tab in front stays awake, plus those with sound, a call or a download. The others sleep 20 seconds after you leave them, or at once if the memory runs out. A tab with a half-written text stays awake.
-- [`tests/memory`](tests/memory/run.py) proves it: Caliburn gets 1100 MB, what a light desktop leaves of 2 GB, and no swap.
+- [`tests/memory`](tests/memory/run.py) proves it on every change: Caliburn gets 1100 MB, what a light desktop leaves of 2 GB, and no swap.
 
 | In 1100 MB | |
 |---|---|
@@ -55,7 +65,7 @@ The pages are made up, but as heavy as real ones. They come from the same comput
 
 ## Planned
 
-Tab cards that open into the page, spaces with separate logins, a home screen with widgets, encrypted DNS, phishing protection that works on your computer alone, a bank mode, and Tor spaces.
+Spaces with separate logins, a home screen with widgets, encrypted DNS, phishing protection that works on your computer alone, a bank mode, and Tor spaces.
 
 ## Build
 

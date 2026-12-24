@@ -106,8 +106,8 @@ fn shortcut(event: &KeyEvent, m: ModifiersState) -> Option<&'static str> {
         ('O', true, _) => "open-bookmarks",
         ('O', false, _) => "open-file",
         ('B', true, _) => "toggle-bookmarks-bar",
-        ('E', true, _) => "toggle-vertical",
-        ('A', true, _) => "search-tabs",
+        ('E', true, _) => "tabs-beside",
+        ('A', true, _) => "cards",
         ('U', false, _) => "view-source",
         ('S', false, _) => "save-page",
         ('S', true, _) => "screenshot",
@@ -173,6 +173,10 @@ impl App {
         shell.on_choose_suggestion(move |index| windows::on_window(id, move |app| app.choose_suggestion(index)));
         shell.on_move_tab(move |tab, delta| windows::on_window(id, move |app| app.move_tab(tab, delta)));
         shell.on_filter_tabs(move |_| windows::on_window(id, App::sync_tabs));
+        shell.on_cards_filtered(move || windows::on_window(id, App::cards_filtered));
+        shell.on_card_step(move |by| windows::on_window(id, move |app| app.card_step(by)));
+        shell.on_card_moved(move |tab, to| windows::on_window(id, move |app| app.card_moved(tab, to)));
+        shell.on_cards_seen(move |first, last, ratio| windows::on_window(id, move |app| app.cards_seen(first, last, ratio)));
         shell.on_set_permission(move |key, value| windows::on_window(id, move |app| app.set_permission(&key, value)));
         shell.on_bookmark_answer(move |save| windows::on_window(id, move |app| app.bookmark_answered(save)));
         shell.on_move_bookmark(move |bookmark, slot| {

@@ -167,6 +167,10 @@ pub fn draw_glass(ui: &AppWindow, glass: &Glass) {
         shapes: [shape(ui.get_glass_nav()), shape(ui.get_glass_address()), shape(ui.get_glass_tools()), shape(ui.get_glass_sheet())],
         scale,
         dark: look.get_dark(),
+        veil: ui.get_glass_veil(),
+        turn: ui.get_turning().then(|| {
+            [[ui.get_turn_old_x(), ui.get_turn_old_y()], [ui.get_turn_new_x(), ui.get_turn_new_y()]].map(|at| at.map(|v| v * scale))
+        }),
         surface: [surface.red(), surface.green(), surface.blue()].map(|v| f32::from(v) / 255.0),
         detail,
     };

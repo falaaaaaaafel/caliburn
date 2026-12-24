@@ -60,6 +60,8 @@ pub struct Tab {
     pub login_user: String,
     /// Asked to close; waiting for the page's answer.
     pub closing: bool,
+    /// What the page looked like when it was last in front.
+    pub picture: Option<super::cards::Picture>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -110,11 +112,13 @@ impl Tab {
             status: String::new(),
             login_user: String::new(),
             closing: false,
+            picture: None,
         }
     }
 
     pub fn label(&self) -> String {
-        if !self.title.is_empty() && self.title != self.url {
+        // Every page is about:blank for a moment before it begins to load.
+        if !self.title.is_empty() && self.title != self.url && self.title != "about:blank" {
             return self.title.clone();
         }
         match self.url.as_str() {

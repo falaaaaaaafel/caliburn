@@ -166,7 +166,7 @@ def main():
         results["used with the video and four sleeping tabs MB"] = round(group.used() / MB)
 
         pressed = time.time()
-        caliburn.click(60, 22)  # the first tab
+        caliburn.press("ctrl+1")  # the first tab
         back = wait(lambda: seen("news", "ready", pressed), 15)
         results["a sleeping tab is back after s"] = round(seen("news", "ready", pressed)["time"] - pressed, 1) if back else None
         check("a sleeping tab comes back within 3 s", back and results["a sleeping tab is back after s"] <= 3, f"{results['a sleeping tab is back after s']} s")

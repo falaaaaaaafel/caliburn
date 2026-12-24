@@ -86,7 +86,8 @@ impl App {
         m.add("new-tab", "New tab", i.get_add(), "Ctrl+T");
         m.add_if(!self.closed.borrow().is_empty(), "reopen-tab", "Reopen closed tab", i.get_history(), "Ctrl+Shift+T");
         m.add("split", if split { "Close split view" } else { "Split view" }, i.get_split(), "Ctrl+\\");
-        m.add("toggle-vertical", if vertical { "Tabs on top" } else { "Vertical tabs" }, i.get_sidebar(), "Ctrl+Shift+E");
+        m.add("cards", "All tabs", i.get_cards(), "Ctrl+Shift+A");
+        m.add("tabs-beside", if vertical { "No tabs at the side" } else { "Tabs at the side" }, i.get_sidebar(), "Ctrl+Shift+E");
         m.line();
         m.add("open-history", "History", i.get_history(), "Ctrl+H");
         m.add("open-bookmarks", "Bookmarks", i.get_bookmark(), "Ctrl+Shift+O");

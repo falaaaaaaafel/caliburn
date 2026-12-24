@@ -87,6 +87,15 @@ pub fn resolve(input: &str, template: &str) -> Option<String> {
     })
 }
 
+/// The addresses on a command line, or one search if these are just words.
+pub fn from_command_line(words: Vec<String>) -> Vec<String> {
+    let is_address = |word: &String| word.contains("://") || std::path::Path::new(word).is_absolute();
+    if words.iter().all(is_address) {
+        return words;
+    }
+    vec![words.join(" ")].into_iter().filter(|w| !w.trim().is_empty()).collect()
+}
+
 /// The address a tab is about: a warning page stands in for the site it warns of.
 pub fn shown(url: &str) -> std::borrow::Cow<'_, str> {
     if let Some(original) = crate::cef_engine::insecure::parse_page_address(url) {
@@ -143,6 +152,15 @@ mod tests {
 
     fn go(input: &str) -> String {
         resolve(input, "https://s.test/?q=%s").unwrap_or_default()
+    }
+
+    #[test]
+    fn several_addresses_are_several_tabs_and_words_are_one_search() {
+        let words = |line: &str| from_command_line(line.split(' ').map(String::from).collect());
+        assert_eq!(words("https://a.test/ /home/me/b.pdf caliburn://history/").len(), 3);
+        assert_eq!(words("how to cook rice"), ["how to cook rice"]);
+        assert_eq!(words("example.org"), ["example.org"]);
+        assert!(from_command_line(Vec::new()).is_empty());
     }
 
     #[test]

@@ -365,10 +365,11 @@ component ExtensionList inherits Sheet {
 
 component GroupEditor inherits Sheet {
     width: 280px;
+    init => { name.focus-input(); name.select-all(); }
     VerticalLayout {
         padding: 12px;
         spacing: 10px;
-        TextField { placeholder: "Group name"; text <=> Shell.group-name; edited(t) => { Shell.rename-group(t); } accepted => { Shell.command("close-popover"); } }
+        name := TextField { placeholder: "Group name"; text <=> Shell.group-name; edited(t) => { Shell.rename-group(t); } accepted => { Shell.command("close-popover"); } }
         HorizontalLayout {
             alignment: space-between;
             for c[i] in Shell.group-colors: Rectangle {

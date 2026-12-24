@@ -42,6 +42,19 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Where the open tabs are, apart from the view with all of them as cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLayout {
+    /// Nowhere else: the page has all the room.
+    #[default]
+    Cards,
+    /// In a strip at the top.
+    Top,
+    /// In a panel at the side.
+    Side,
+}
+
 /// What the address bar and its panels are made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -163,8 +176,7 @@ pub struct Appearance {
     pub newtab_weather_enabled: bool,
     /// City for the weather card.
     pub newtab_weather_city: String,
-    /// Tabs in a side panel instead of a strip.
-    pub vertical_tabs: bool,
+    pub tab_layout: TabLayout,
     pub vertical_tabs_width: u32,
     /// Leave the title bar to the window system instead of drawing the window's
     /// minimise, maximise and close buttons in the tab bar.
@@ -194,7 +206,7 @@ impl Default for Appearance {
             newtab_shortcut_rows: 1,
             newtab_weather_enabled: false,
             newtab_weather_city: weather_city_default(),
-            vertical_tabs: false,
+            tab_layout: TabLayout::Cards,
             vertical_tabs_width: 260,
             system_title_bar: false,
             glass: GlassMode::Auto,

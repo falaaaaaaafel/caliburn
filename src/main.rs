@@ -135,7 +135,7 @@ fn run(cli: &Cli) -> Result<()> {
             .with_context(|| format!("there is no profile named {wanted:?}"))?,
         None => profiles.last_used(),
     };
-    let url = Some(cli.url.join(" ")).filter(|u| !u.trim().is_empty());
+    let mut urls = app::address::from_command_line(cli.url.clone());
 
     select_backend(cli.disable_gpu)?;
     services_integration();
@@ -162,11 +162,13 @@ fn run(cli: &Cli) -> Result<()> {
     if first_run {
         services::db().set_setting("welcomed", "1")?;
     }
-    let url = url.or_else(|| first_run.then(|| "caliburn://welcome/".to_string()));
+    if first_run && urls.is_empty() {
+        urls.push("caliburn://welcome/".into());
+    }
     system::clipboard::start();
     let start = match app_url {
         Some(url) => app::Start::App(url),
-        None => app::Start::Browser(url),
+        None => app::Start::Browser(urls),
     };
     let result = run_window(services, start);
     services.gate.lock();

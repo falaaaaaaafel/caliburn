@@ -94,6 +94,15 @@ The address bar at the bottom (`ui/bar.slint`) and the sheets that grow out of i
 - The bar covers the end of the page. `bottom.js` asks whether something there has to stay visible, such as the text field of a chat; then the page ends above the bar (`Pane.docked`).
 - Positions that move with an animation belong into Slint. Colors that follow the page (`Glass.ink`) turn over with two limits, so that they do not flicker.
 
+### Tab cards and turning pages
+
+- `ui/cards.slint` shows all tabs as cards. It is one picture seen from near or far: `t` goes from 0, where the active card fills the window and is the page, to 1, where all cards are in sight. So it can turn round at any time, and nothing has to be handed over between a page and its card.
+- `app/cards.rs` deals the cards (which card lies in which cell) and keeps their pictures. A tab's picture (`Tab.picture`) is a small JPEG in memory, taken when the tab leaves the front (`Surface::small`); it is never written to the disk, and `may_be_kept` names the pages that get none. Only cards in sight are unpacked.
+- `App::put_in_front` is the one way to another tab. It starts the turn (`turn_to`): `PageTurn` in `ui/page.slint` moves two pictures over the pages while the new page is already in use. What is still in sight needs its surface, so `App::turned` holds it until the turn is over, even if the tab is asleep or closed by then.
+- The glass follows both: `Scene.turn` says how far each page is from its place.
+- `appearance.tab_layout` adds a strip at the top or a list at the side; the cards are always there.
+- `CALIBURN_FRAMES=1` prints how long each frame took. Look at it after a change to an animation. What costs most is anything whose size changes and that has to be blurred or cut to shape, such as `drop-shadow` (hence `cards::shadow`) and `clip` with round corners. The first frame with something new in it is slow; draw it before anything moves (`cards-ready`).
+
 ### `caliburn://` pages
 
 HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and served by `app/internal.rs`; a new page is an entry in `PAGES` there. Pages call `caliburn://<page>/api/<call>`, answered on a worker thread by `app/api.rs`. Access control (frame origin plus a token per page and run) is in `cef_engine/pages.rs`, and what each page may call in `app::api::may_call`; the CSP there forbids inline scripts.

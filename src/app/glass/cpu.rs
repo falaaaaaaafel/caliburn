@@ -147,7 +147,8 @@ pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<f32>
             pixel.a = (shade * 255.0) as u8;
             continue;
         }
-        let behind = backdrop.at(column, row);
+        let page = backdrop.at(column, row);
+        let behind = [0, 1, 2].map(|k| page[k] + (scene.surface[k] - page[k]) * scene.veil);
         let grey = luminance(behind[0], behind[1], behind[2]);
         light += grey;
         count += 1;

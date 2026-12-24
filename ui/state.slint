@@ -34,6 +34,15 @@ export struct TabRow {
     closing: bool,
 }
 
+// One tab, or one closed group, in the view with all tabs.
+export struct Card {
+    tab: TabRow,
+    // Its place in the grid. The label of an open group has that of the group's first card.
+    cell: int,
+    has-picture: bool,
+    picture: image,
+}
+
 export struct Pane {
     tab: int,
     url: string,
@@ -45,6 +54,11 @@ export struct Pane {
     docked: bool,
     cursor: MouseCursor,
 }
+
+// One page makes room for another. Every time, `turn-side` changes, and the way to its new value is
+// what is seen; so a turn that comes before the last one is over starts at once, too.
+// kind: 0 = over to the left, 1 = over to the right, 2 = the new one rises, 3 = the old one falls.
+export struct Turn { kind: int, page: image, width: length, height: length }
 
 // Kept apart from Pane: this one changes with every frame of a page.
 export struct Frame {
@@ -116,10 +130,33 @@ export global Shell {
     // How long a tab takes to open and to close, for Rust.
     out property <duration> tab-open-time: Motion.slow;
     out property <duration> tab-close-time: Motion.exit;
+    in property <int> tab-count;
+    // Beside the page, or above it.
     in property <bool> vertical;
+    in property <bool> strip;
     in-out property <length> vertical-width: 260px;
     in-out property <string> tab-filter;
     in property <bool> compact;
+
+    // ---------------- All tabs as cards ----------------
+    in property <bool> cards;
+    in property <[Card]> deck;
+    // How many places there are, and those of the tab in front and of the keyboard.
+    in property <int> card-count;
+    in property <int> card-active;
+    in property <int> card-cursor;
+    // The keyboard has been used, so show where it is.
+    in property <image> card-shadow;
+    in property <bool> card-ring;
+    in-out property <int> card-columns: 1;
+    // How long the way to the cards and back takes, for Rust.
+    out property <duration> cards-time: Motion.glide;
+    callback cards-filtered();
+    callback card-step(int);
+    // A tab is being dragged and is over another place.
+    callback card-moved(int, int);
+    // The first and the last place in sight, and the height of a card as a part of its width.
+    callback cards-seen(int, int, float);
 
     // ---------------- Window ----------------
     // Caliburn draws the window's buttons and the window system's frame is off.
@@ -133,6 +170,9 @@ export global Shell {
     in property <[Pane]> panes;
     in property <[Frame]> frames;
     in-out property <float> split-ratio: 0.5;
+    in property <bool> turn-side;
+    in property <Turn> turn;
+    out property <duration> turn-time: Motion.glide;
     in property <int> focused-pane;
     in property <bool> fullscreen;
 

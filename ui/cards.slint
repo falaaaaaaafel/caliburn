@@ -1,0 +1,411 @@
+// All tabs as cards. Seen from close up, the card in front fills the window: it is the page. The view
+// moves back until all the others are in sight, and closer again to the card that was chosen. So
+// there is one number, `t`, from 0 (the page) to 1 (the cards), and it may turn round at any time.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, Motion } from "theme.slint";
+import { Shell, Card } from "state.slint";
+import { Glass } from "glass.slint";
+import { TitleDrag, WindowControls } from "windowcontrols.slint";
+
+global Look {
+    // How round a card is, as a part of its width. `src/app/cards.rs` has the same number.
+    out property <float> round: 0.055;
+    // The margin around a card in the picture of its shadow, as a part of the width; also there.
+    out property <float> shade: 0.12;
+    out property <length> gap: 22px;
+    out property <length> side: 28px;
+    out property <length> label: 34px;
+    out property <length> top: 56px;
+    out property <length> bottom: 92px;
+}
+
+// The page itself, as large as its card is.
+component LivePage inherits Rectangle {
+    in property <float> zoom;
+    in property <length> round;
+    private property <{page: image, width: length, height: length}> frame: { page: Shell.frames[Shell.focused-pane].page, width: Shell.frames[Shell.focused-pane].width, height: Shell.frames[Shell.focused-pane].height };
+    border-radius: root.round;
+    clip: true;
+    background: Theme.surface;
+    Image {
+        x: 0px;
+        y: 0px;
+        width: root.frame.width * root.zoom;
+        height: root.frame.height * root.zoom;
+        source: root.frame.page;
+        image-fit: fill;
+    }
+    // Where the page leaves room for the address bar its last row goes on, as in `page.slint`.
+    if root.frame.page.height > 1 && root.frame.height * root.zoom < root.height: Image {
+        x: 0px;
+        y: root.frame.height * root.zoom;
+        width: root.frame.width * root.zoom;
+        height: root.height - self.y;
+        source: root.frame.page;
+        source-clip-y: self.source.height - 1;
+        source-clip-height: 1;
+        image-fit: fill;
+    }
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: 26px;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: ta.has-hover ? #000000c0 : #00000080;
+    animate background { duration: Motion.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Icon { icon: root.icon; size: root.size * 0.6; tint: Colors.white; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component TabCards inherits Rectangle {
+    in property <float> t;
+    // Where the page is when it is no card.
+    in property <length> page-x;
+    in property <length> page-y;
+    in property <length> page-width;
+    in property <length> page-height;
+    // Somebody pressed beside the cards.
+    callback touched();
+
+    // ---------------- The grid ----------------
+    private property <int> count: max(1, Shell.card-count);
+    private property <length> room: root.width - 2 * Look.side;
+    private property <length> narrowest: max(250px, root.width / 6);
+    private property <int> most: max(1, floor((root.room + Look.gap) / (root.narrowest + Look.gap)));
+    // As large as they can be while all of them are in sight. If they never are, small and to be scrolled.
+    private property <int> fewest: min(root.most, root.count == 4 ? 2 : min(root.count, 3));
+    pure function wide(columns: int) -> length { return (root.room - (max(columns, 3) - 1) * Look.gap) / max(columns, 3); }
+    pure function fit(columns: int) -> bool {
+        return Look.top + ceil(root.count / columns) * (root.wide(columns) * root.ratio + Look.label + Look.gap) - Look.gap + Look.bottom <= root.height;
+    }
+    private property <int> columns: root.fit(root.fewest) ? root.fewest : root.most > 4 && root.fit(4) ? 4 : root.most;
+    private property <int> rows: ceil(root.count / root.columns);
+    private property <length> card-width: root.wide(root.columns);
+    // Cards have the shape of the page, unless that is a very wide or a very tall one.
+    private property <float> ratio: round(clamp(root.page-height / max(root.page-width, 1px), 0.5, 0.85) * 50) / 50;
+    private property <length> card-height: root.card-width * root.ratio;
+    private property <length> step-x: root.card-width + Look.gap;
+    private property <length> step-y: root.card-height + Look.label + Look.gap;
+    private property <length> content: Look.top + root.rows * root.step-y - Look.gap + Look.bottom;
+    private property <length> left: (root.width - root.columns * root.step-x + Look.gap) / 2;
+    // A few cards stand in the middle.
+    private property <length> first: Look.top + max(0px, (root.height - root.content) * 0.42);
+    pure function place-x(cell: int) -> length { return root.left + mod(cell, root.columns) * root.step-x; }
+    pure function place-y(cell: int) -> length { return root.first + floor(cell / root.columns) * root.step-y; }
+    changed columns => { Shell.card-columns = self.columns; }
+
+    // ---------------- The view ----------------
+    // Nothing is on its way in or out.
+    private property <bool> settled: Shell.cards && root.t > 0.99;
+    // The card that is the page. If another one is chosen on the way, the view turns to it.
+    private property <length> front-x: root.place-x(Shell.card-active);
+    private property <length> front-y: root.place-y(Shell.card-active);
+    animate front-x, front-y { duration: root.t > 0.02 && root.t < 0.99 ? Motion.glide : 0ms; easing: Motion.settle; }
+    private property <length> view-x: Glass.mix(root.page-x, root.front-x, root.t);
+    private property <length> view-y: Glass.mix(root.page-y, root.front-y + flick.content-y, root.t);
+    private property <float> zoom: Glass.mix(root.page-width, root.card-width, root.t) / root.card-width;
+
+    // ---------------- Dragging ----------------
+    private property <int> held: -1;
+    private property <length> held-x;
+    private property <length> held-y;
+    private property <int> held-over: root.held < 0 ? -1 : clamp(
+        floor((root.held-y + root.card-height / 2 - root.first) / root.step-y) * root.columns
+            + clamp(floor((root.held-x + root.card-width / 2 - root.left) / root.step-x), 0, root.columns - 1),
+        0, root.count - 1);
+    changed held-over => { if (self.held-over >= 0) { Shell.card-moved(root.held, self.held-over); } }
+
+    // ---------------- In sight ----------------
+    private property <int> first-seen: max(0, floor((-flick.content-y - root.first) / root.step-y)) * root.columns;
+    private property <int> last-seen: (floor((-flick.content-y + root.height - root.first) / root.step-y) + 1) * root.columns - 1;
+    function tell() { Shell.cards-seen(root.first-seen, root.last-seen, root.ratio); }
+    changed first-seen => { root.tell(); }
+    changed last-seen => { root.tell(); }
+    changed ratio => { root.tell(); }
+    function bring-into-sight(cell: int) {
+        if (root.place-y(cell) + flick.content-y < Look.top) {
+            flick.content-y = min(0px, Look.top - root.place-y(cell));
+        } else if (root.place-y(cell) + root.card-height + Look.label + flick.content-y > root.height - Look.bottom) {
+            flick.content-y = max(root.height - max(root.content, root.height), root.height - Look.bottom - root.card-height - Look.label - root.place-y(cell));
+        }
+    }
+    private property <int> cursor: Shell.card-cursor;
+    changed cursor => { root.bring-into-sight(self.cursor); }
+    init => {
+        Shell.card-columns = root.columns;
+        flick.content-y = clamp(root.height / 2 - root.place-y(Shell.card-active) - root.card-height / 2, root.height - max(root.content, root.height), 0px);
+        root.tell();
+    }
+
+    clip: true;
+    // Everything that is not the page goes under this: the bars, and what was beside the page.
+    Rectangle { background: Theme.surface-container; opacity: clamp(root.t * 2.5, 0, 1); }
+    // A little light from above.
+    Rectangle {
+        opacity: clamp(root.t, 0, 1);
+        background: @linear-gradient(180deg, Theme.primary-container.with-alpha(0.30) 0%, Theme.primary-container.with-alpha(0) 60%);
+    }
+    // Keeps the pointer from the page. The keyboard stays with the search.
+    TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.touched(); } }
+        scroll-event => { accept }
+    }
+
+    flick := ScrollView {
+        width: root.width;
+        height: root.height;
+        content-width: root.width;
+        content-height: max(root.content, root.height);
+        vertical-scrollbar-policy: root.settled && root.content > root.height ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
+        horizontal-scrollbar-policy: always-off;
+
+        for card in Shell.deck: slot := Rectangle {
+            private property <bool> front: card.tab.kind == 0 && card.tab.active && !card.tab.closing;
+            private property <bool> held: card.tab.kind == 0 && root.held == card.tab.id;
+            private property <bool> label-only: card.tab.kind == 1 && !card.tab.collapsed;
+            private property <bool> marked: Shell.card-ring && Shell.card-cursor == card.cell && !card.tab.closing && !self.label-only;
+            private property <bool> hovered: ta.has-hover || cross.hovered || sound.hovered;
+            // Where it is in the grid; it glides when that changes, and follows the pointer that holds it.
+            private property <length> at-x: self.held ? root.held-x : root.place-x(card.cell);
+            private property <length> at-y: self.held ? root.held-y : root.place-y(card.cell);
+            animate at-x, at-y { duration: self.held || !root.settled ? 0ms : Motion.glide; easing: Motion.settle; }
+            // A tab that opens or closes grows and shrinks in its place.
+            private property <bool> gone;
+            private property <float> here: self.gone ? 0 : 1;
+            animate here { duration: card.tab.closing ? Motion.exit : Motion.slow; easing: card.tab.closing ? Motion.leaving : Motion.decelerate; }
+            private property <bool> closing: card.tab.closing;
+            changed closing => { self.gone = self.closing; }
+            init => {
+                // A tab that was opened just now, while the cards were there already.
+                self.gone = card.tab.fresh && root.settled;
+                if (self.here >= 0) { self.gone = card.tab.closing; }
+            }
+            // Comes a little closer under the pointer, and further back under a press.
+            private property <float> lift: self.held ? 1.6 : ta.pressed ? -0.5 : self.hovered && root.settled ? 1 : 0;
+            animate lift { duration: Motion.medium; easing: Motion.decelerate; }
+            private property <length> grow: 5px * self.lift - root.card-width * 0.12 * (1 - self.here);
+
+            z: self.held ? 2 : self.front ? 1 : 0;
+            x: root.view-x + (self.at-x - root.front-x) * root.zoom - self.grow;
+            y: root.view-y + (self.at-y - root.front-y) * root.zoom - flick.content-y - self.grow * root.ratio;
+            width: root.card-width * root.zoom + 2 * self.grow;
+            height: (self.front ? Glass.mix(root.page-height, root.card-height, root.t) : root.card-height * root.zoom) + 2 * self.grow * root.ratio;
+            opacity: self.here;
+            visible: self.y + flick.content-y < root.height && self.y + self.height + Look.label + flick.content-y > 0px;
+            private property <length> round: self.width * Look.round;
+            private property <float> words: clamp(root.t * 2 - 1, 0.004, 1);
+
+            accessible-role: button;
+            accessible-label: card.tab.kind == 1 ? "Tab group " + card.tab.title : card.tab.title;
+            accessible-action-default => { Shell.tab-command(card.tab.kind == 1 ? "toggle-group" : "select", card.tab.id); }
+
+            // Its shadow.
+            if !slot.label-only: Image {
+                private property <length> margin: slot.width * Look.shade * (1 + 0.12 * max(slot.lift, 0));
+                x: -self.margin;
+                y: self.margin * (0.14 * max(slot.lift, 0.6)) - self.margin;
+                width: parent.width + 2 * self.margin;
+                height: parent.height + 2 * self.margin;
+                source: Shell.card-shadow;
+                image-fit: fill;
+                opacity: 0.45 * clamp(root.t, 0, 1);
+            }
+            if !slot.label-only: Rectangle { border-radius: slot.round; background: Theme.surface-container-high; }
+            // A closed group: its cards lie on top of each other.
+            if card.tab.kind == 1 && card.tab.collapsed: Rectangle {
+                Rectangle { x: 14px; y: -8px; width: parent.width - 28px; height: 24px; border-radius: slot.round * 0.8; background: card.tab.group-color.with-alpha(0.45); }
+                Rectangle {
+                    border-radius: slot.round;
+                    background: Theme.surface-container-high.mix(card.tab.group-color, 0.72);
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text { text: card.tab.count; horizontal-alignment: center; font-size: 40px; font-weight: 700; color: Theme.on-surface; }
+                        Text { text: card.tab.count == 1 ? "tab" : "tabs"; horizontal-alignment: center; font-size: Theme.label-lg; color: Theme.on-surface-variant; }
+                    }
+                }
+            }
+            // The page: what is on it now, how it was when it was last seen, or its icon.
+            if slot.front: LivePage { zoom: slot.width / root.page-width; round: slot.round * clamp(root.t * 1.5, 0, 1); }
+            if card.tab.kind == 0 && !slot.front && !card.has-picture: Rectangle {
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 16px;
+                    background: Theme.surface-container-highest;
+                    if card.tab.internal: Image { width: 32px; height: 32px; source: @image-url("../assets/icons/caliburn-48x48.png"); image-fit: contain; }
+                    if !card.tab.internal && card.tab.has-icon: Image { width: 28px; height: 28px; source: card.tab.icon; image-fit: contain; }
+                    if !card.tab.internal && !card.tab.has-icon: Text { text: card.tab.initial; font-size: 24px; font-weight: 700; color: Theme.on-surface-variant; }
+                }
+            }
+            if card.tab.kind == 0 && !slot.front && card.has-picture: Image { width: 100%; height: 100%; source: card.picture; image-fit: fill; }
+            // Its rim.
+            if !slot.label-only: Rectangle {
+                private property <length> out: card.tab.active || slot.marked ? 3px : 0px;
+                x: -self.out;
+                y: -self.out;
+                width: parent.width + 2 * self.out;
+                height: parent.height + 2 * self.out;
+                border-radius: slot.round + self.out;
+                border-width: self.out > 0px ? 3px : card.tab.grouped ? 2px : 1px;
+                border-color: slot.marked ? Theme.primary : card.tab.active ? Theme.primary.with-alpha(0.75) : card.tab.grouped ? card.tab.group-color : Theme.on-surface.with-alpha(0.10);
+                opacity: slot.words;
+            }
+
+            ta := TouchArea {
+                enabled: Shell.cards && !slot.label-only && !card.tab.closing;
+                mouse-cursor: slot.held ? MouseCursor.grabbing : MouseCursor.pointer;
+                private property <bool> dragged;
+                // The pointer in the grid, where the card is held.
+                private property <length> grip-x;
+                private property <length> grip-y;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) {
+                        self.dragged = false;
+                        self.grip-x = self.mouse-x;
+                        self.grip-y = self.mouse-y;
+                    }
+                    if (e.kind == PointerEventKind.up && !self.dragged) {
+                        if (e.button == PointerEventButton.middle && card.tab.kind == 0) { Shell.tab-command("close", card.tab.id); }
+                        if (e.button == PointerEventButton.right) { Shell.tab-command(card.tab.kind == 1 ? "edit-group" : "menu", card.tab.id); }
+                        if (e.button == PointerEventButton.left && self.mouse-x > 0px && self.mouse-x < self.width && self.mouse-y > 0px && self.mouse-y < self.height) {
+                            Shell.tab-command(card.tab.kind == 1 ? "toggle-group" : "select", card.tab.id);
+                        }
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { root.held = -1; }
+                }
+                moved => {
+                    // A filtered list is not the real order.
+                    if (!self.dragged && root.settled && Shell.tab-filter == "" && card.tab.kind == 0
+                        && (abs((self.mouse-x - self.grip-x) / 1px) > 7 || abs((self.mouse-y - self.grip-y) / 1px) > 7)) {
+                        self.dragged = true;
+                        root.held-x = slot.at-x;
+                        root.held-y = slot.at-y;
+                        root.held = card.tab.id;
+                    }
+                    if (slot.held) {
+                        root.held-x += self.mouse-x - self.grip-x;
+                        root.held-y += self.mouse-y - self.grip-y;
+                    }
+                }
+            }
+
+            // What it is called.
+            if !slot.label-only: Rectangle {
+                y: parent.height + 8px;
+                height: 20px;
+                opacity: slot.words;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    if card.tab.kind == 1: Rectangle { width: 10px; y: 5px; height: 10px; border-radius: 5px; background: card.tab.group-color; }
+                    if card.tab.kind == 0 && card.tab.sleeping: Icon { y: 3px; size: 14px; icon: Icons.moon; }
+                    if card.tab.kind == 0 && card.tab.pinned: Icon { y: 3px; size: 14px; icon: Icons.pin; }
+                    if card.tab.kind == 0 && !card.tab.sleeping && (card.tab.has-icon || card.tab.internal): Image {
+                        y: 2px;
+                        width: 16px;
+                        height: 16px;
+                        source: card.tab.internal ? @image-url("../assets/icons/caliburn-48x48.png") : card.tab.icon;
+                        image-fit: contain;
+                    }
+                    Text {
+                        min-width: 0px;
+                        max-width: slot.width - 60px;
+                        text: card.tab.title == "" && card.tab.kind == 1 ? "Unnamed group" : card.tab.title;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.on-surface;
+                    }
+                }
+            }
+            // The name of the open group whose first card this is on.
+            if slot.label-only: Rectangle {
+                x: 10px;
+                y: -11px;
+                width: min(name.preferred-width + 22px, parent.width - 50px);
+                height: 22px;
+                border-radius: 11px;
+                background: name-ta.has-hover ? card.tab.group-color.brighter(0.1) : card.tab.group-color;
+                opacity: slot.words;
+                name := Text {
+                    x: 11px;
+                    width: parent.width - 22px;
+                    height: parent.height;
+                    text: card.tab.title == "" ? "•" : card.tab.title;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    font-size: Theme.label-md;
+                    font-weight: 700;
+                    color: #101014;
+                }
+                name-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    enabled: Shell.cards;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up) { Shell.tab-command(e.button == PointerEventButton.right ? "edit-group" : "toggle-group", card.tab.id); }
+                    }
+                }
+            }
+            sound := RoundButton {
+                x: 8px;
+                y: 8px;
+                visible: card.tab.kind == 0 && (card.tab.audible || card.tab.muted) && slot.words > 0;
+                opacity: slot.words;
+                icon: card.tab.muted ? Icons.muted : Icons.volume;
+                label: card.tab.muted ? "Unmute tab" : "Mute tab";
+                clicked => { Shell.tab-command("mute", card.tab.id); }
+            }
+            cross := RoundButton {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                visible: card.tab.kind == 0 && !card.tab.closing && !slot.held && slot.words > 0;
+                opacity: slot.words;
+                icon: Icons.close;
+                label: "Close " + card.tab.title;
+                clicked => { Shell.tab-command("close", card.tab.id); }
+            }
+        }
+    }
+
+    // Nothing was found.
+    if Shell.card-count == 0: Text {
+        y: root.height * 0.4;
+        text: "No tab with “" + Shell.tab-filter + "”";
+        horizontal-alignment: center;
+        font-size: Theme.title-md;
+        color: Theme.on-surface-variant;
+    }
+
+    // Cards go out of sight softly at both ends.
+    Rectangle {
+        y: 0px;
+        height: 52px;
+        opacity: flick.content-y < 0px ? clamp(root.t * 2 - 1, 0, 1) : 0;
+        background: @linear-gradient(180deg, Theme.surface-container.mix(Theme.primary-container, 0.70) 20%, Theme.surface-container.mix(Theme.primary-container, 0.70).with-alpha(0) 100%);
+    }
+    Rectangle {
+        y: root.height - self.height;
+        height: 110px;
+        opacity: clamp(root.t * 2 - 1, 0, 1);
+        background: @linear-gradient(0deg, Theme.surface-container 45%, Theme.surface-container.with-alpha(0) 100%);
+    }
+    Rectangle {
+        y: 0px;
+        height: 40px;
+        opacity: clamp(root.t * 2 - 1, 0, 1);
+        TitleDrag { active: Shell.cards; }
+        WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
+    }
+}

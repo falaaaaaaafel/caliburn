@@ -1,20 +1,21 @@
 // Caliburn's window: chrome on top, pages below, everything else above them.
 
 import { Palette } from "std-widgets.slint";
-import { Theme, Icons, Motion } from "theme.slint";
-import { Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit } from "state.slint";
+import { Theme, Icons, Motion, LastDialog } from "theme.slint";
+import { Shell, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn } from "state.slint";
 import { TabStrip, TabSidebar, TabDrag } from "tabs.slint";
 import { TitleStrip, BookmarksBar, FindBar } from "toolbar.slint";
 import { Bar } from "bar.slint";
 import { Glass, GlassShape } from "glass.slint";
-import { PageArea } from "page.slint";
+import { PageArea, PageTurn } from "page.slint";
+import { TabCards } from "cards.slint";
 import { AppHeader } from "appheader.slint";
 import { WindowChrome } from "windowcontrols.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 import { SandboxRefused } from "refused.slint";
 
-export { SandboxRefused, Glass, GlassShape, Theme, Icons, Shell, TabDrag, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit }
+export { SandboxRefused, Glass, GlassShape, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Caliburn";
@@ -45,8 +46,11 @@ export component AppWindow inherits Window {
     out property <GlassShape> glass-address: address-bar.middle;
     out property <GlassShape> glass-tools: address-bar.tools;
     out property <GlassShape> glass-sheet: popovers.sheet;
+    // How much of what is behind the bar is no page: the cards have their own backdrop.
+    out property <float> glass-veil: clamp(root.cards-t, 0, 1);
 
-    public function focus-page() { page-keys.focus(); }
+    // The cards keep the keyboard for as long as they are there.
+    public function focus-page() { if (Shell.cards) { address-bar.focus-search(); } else { page-keys.focus(); } }
     public function focus-omnibox() { address-bar.focus-address(); }
     public function blur-omnibox() { address-bar.blur-address(); }
     public function focus-find() { find.focus-input(); }
@@ -69,7 +73,7 @@ export component AppWindow inherits Window {
 
     // How much of the chrome is out: 0 in fullscreen. The bars slide up under the top
     // edge and fade, and the side panel narrows to nothing.
-    private property <float> chrome-t: Shell.fullscreen ? 0 : 1;
+    private property <float> chrome-t: Shell.fullscreen && !Shell.cards ? 0 : 1;
     animate chrome-t { duration: Motion.chrome; easing: Shell.fullscreen ? Motion.leaving : Motion.decelerate; }
     // Where the page is going to be. It takes that place at once and stays there while the
     // chrome glides over it: resizing Chromium on every frame of the glide made it repaint
@@ -80,12 +84,46 @@ export component AppWindow inherits Window {
 
     // Always opaque, so nothing of what is behind the window can show: the pages' own
     // backdrop is Theme.surface, the chrome's is the window's.
+    // From the page to all the tabs as cards.
+    // The first picture of all cards takes the longest. Were they on their way already, they would
+    // arrive in one leap. So it is drawn with everything in it, though too faint to see, and only
+    // then they set out.
+    private property <bool> cards-ready;
+    private property <float> cards-t: !Shell.cards ? 0 : root.cards-ready ? 1 : 0.004;
+    Timer { interval: 25ms; running: Shell.cards && !root.cards-ready; triggered => { root.cards-ready = true; } }
+    animate cards-t { duration: Shell.cards && !root.cards-ready ? 0ms : Motion.glide; easing: Shell.cards ? Motion.settle : Motion.decelerate; }
+    private property <bool> cards-live: Shell.cards || root.cards-t > 0;
+    changed cards-live => { if (!self.cards-live) { root.cards-ready = false; } }
+
     pages := PageArea {
+        visible: !root.cards-live;
         x: root.page-left;
         y: root.page-top;
         width: parent.width - self.x;
         height: parent.height - self.y;
         dock: address-bar.dock;
+    }
+    // From one page to another. The way goes back and forth, see `Turn`.
+    private property <float> turn-side: Shell.turn-side ? 1 : 0;
+    animate turn-side { duration: Motion.glide; easing: Motion.settle; }
+    private property <float> turn-t: clamp(Shell.turn-side ? root.turn-side : 1 - root.turn-side, 0, 1);
+    out property <bool> turning: root.turn-t < 0.999 && Shell.turn.width > 0px && !root.cards-live && Shell.panes.length == 1;
+    // How far the two are from their place: side by side with a gap, or one coming up from below or falling.
+    private property <length> apart: (Shell.turn.kind == 1 ? -1 : 1) * (pages.width + 24px);
+    out property <length> turn-old-x: Shell.turn.kind > 1 ? 0px : -root.apart * root.turn-t;
+    out property <length> turn-new-x: Shell.turn.kind > 1 ? 0px : root.apart * (1 - root.turn-t);
+    out property <length> turn-old-y: Shell.turn.kind == 3 ? pages.height * root.turn-t : 0px;
+    out property <length> turn-new-y: Shell.turn.kind == 2 ? pages.height * (1 - root.turn-t) : 0px;
+    if root.turning: PageTurn {
+        x: pages.x;
+        y: pages.y;
+        width: pages.width;
+        height: pages.height;
+        t: root.turn-t;
+        old-x: root.turn-old-x;
+        old-y: root.turn-old-y;
+        new-x: root.turn-new-x;
+        new-y: root.turn-new-y;
     }
     // The chrome is over the page, not beside it, for as long as it is on the way out.
     bar-clip := Rectangle {
@@ -101,9 +139,9 @@ export component AppWindow inherits Window {
             y: -(1 - root.chrome-t) * self.preferred-height;
             width: parent.width;
             height: self.preferred-height;
-            if !Shell.vertical && !Shell.app-mode: TabStrip { }
+            if Shell.strip && !Shell.app-mode: TabStrip { }
             if Shell.app-mode: AppHeader { }
-            if Shell.vertical && !Shell.app-mode && WindowChrome.shown: TitleStrip { }
+            if !Shell.strip && !Shell.app-mode && WindowChrome.shown: TitleStrip { }
             // Grows out from under the tabs; the page follows it down.
             BookmarksBar {
                 private property <bool> wanted: Shell.bookmarks-bar && Shell.bookmarks.length > 0 && !Shell.app-mode;
@@ -115,25 +153,38 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if Shell.vertical && !Shell.app-mode: Rectangle {
+    // The list of tabs comes out of the edge, and goes back into it.
+    private property <float> side-t: Shell.vertical && !Shell.app-mode ? 1 : 0;
+    animate side-t { duration: Shell.vertical ? Motion.slow : Motion.exit; easing: Shell.vertical ? Motion.decelerate : Motion.leaving; }
+    if root.side-t > 0: Rectangle {
         x: 0;
         y: bar-clip.height;
-        width: root.chrome-t * Shell.vertical-width;
+        width: root.chrome-t * root.side-t * Shell.vertical-width;
         height: parent.height - bar-clip.height;
         opacity: root.chrome-t;
         clip: true;
         visible: self.width > 0.5px;
-        TabSidebar { x: 0px; width: Shell.vertical-width; }
+        TabSidebar { x: parent.width - Shell.vertical-width; width: Shell.vertical-width; }
     }
     private property <float> find-t: Shell.find-open ? 1 : 0;
     animate find-t { duration: Shell.find-open ? Motion.medium : Motion.exit; easing: Shell.find-open ? Motion.decelerate : Motion.leaving; }
     // Slides down out of the bars, widening as it comes.
     find := FindBar {
-        visible: root.find-t > 0 || Shell.find-open;
+        visible: (root.find-t > 0 || Shell.find-open) && !Shell.cards;
         opacity: root.find-t;
         width: 360px + root.find-t * 60px;
         x: parent.width - self.width - 24px;
         y: bar-clip.height + 8px + (root.find-t - 1) * 12px;
+    }
+    if root.cards-live: TabCards {
+        width: root.width;
+        height: root.height;
+        t: root.cards-t;
+        page-x: pages.x + pages.pane-x;
+        page-y: pages.y + pages.pane-y;
+        page-width: pages.pane-width;
+        page-height: pages.height - pages.pane-y;
+        touched => { address-bar.focus-search(); }
     }
     Image {
         visible: Glass.on && (address-bar.middle.width > 0px || popovers.sheet.width > 0px);
@@ -149,6 +200,7 @@ export component AppWindow inherits Window {
         height: parent.height;
         page-left: root.page-left;
         presence: Shell.app-mode ? 0 : root.chrome-t;
+        cards: clamp(root.cards-t, 0, 1);
     }
     Notices {
         width: parent.width;
@@ -166,6 +218,19 @@ export component AppWindow inherits Window {
         bar-left: Shell.app-mode ? 8px : address-bar.rest-left;
         bar-right: Shell.app-mode ? self.width - 10px : address-bar.rest-left + address-bar.span;
         bar-edge: root.bar-edge;
+    }
+    private property <bool> asking: Shell.bookmark-edit.visible || Shell.hid-picker.visible || Shell.install.visible || Shell.prompt.visible;
+    private property <float> asked-t: root.asking ? 1 : 0;
+    animate asked-t { duration: root.asking ? 0ms : Motion.exit; easing: Motion.leaving; }
+    if !root.asking && root.asked-t > 0: Rectangle {
+        background: Theme.scrim.with-alpha(0.45 * root.asked-t);
+        Rectangle {
+            width: LastDialog.width * (0.92 + 0.08 * root.asked-t);
+            height: LastDialog.height * (0.92 + 0.08 * root.asked-t);
+            border-radius: Theme.shape-xl;
+            background: Theme.surface-container-high;
+            opacity: root.asked-t;
+        }
     }
     if Shell.bookmark-edit.visible: BookmarkDialog { width: root.width; height: root.height; }
     if Shell.hid-picker.visible: WebHidPickerDialog { width: root.width; height: root.height; }

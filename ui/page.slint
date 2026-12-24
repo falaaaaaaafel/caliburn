@@ -122,6 +122,10 @@ export component PageArea inherits Rectangle {
     in property <length> dock;
     private property <bool> split: Shell.panes.length > 1 && !Shell.fullscreen;
     private property <length> first: split ? (self.width - 8px) * Shell.split-ratio : self.width;
+    // The half with the keyboard, without its own address bar.
+    out property <length> pane-x: split && Shell.focused-pane == 1 ? root.first + 8px : 0px;
+    out property <length> pane-y: split ? 36px : 0px;
+    out property <length> pane-width: !split ? root.width : Shell.focused-pane == 1 ? root.width - root.first - 8px : root.first;
     background: Theme.surface-container;
     for pane[i] in Shell.panes: PaneView {
         x: i == 0 ? 0px : root.first + 8px;
@@ -155,4 +159,45 @@ export component PageArea inherits Rectangle {
             double-clicked => { Shell.split-ratio = 0.5; }
         }
     }
+}
+
+component TurnedPage inherits Rectangle {
+    in property <image> page;
+    in property <length> page-width;
+    in property <length> page-height;
+    in property <float> size: 1;
+    clip: true;
+    background: Theme.surface;
+    Image { x: 0px; y: 0px; width: root.page-width * root.size; height: root.page-height * root.size; source: root.page; image-fit: fill; }
+}
+
+component OldPage inherits TurnedPage { page: Shell.turn.page; page-width: Shell.turn.width; page-height: Shell.turn.height; }
+component NewPage inherits TurnedPage { page: Shell.frames[0].page; page-width: Shell.frames[0].width; page-height: Shell.frames[0].height; }
+
+// The way from one page to another, drawn over the pages: only pictures move, so nothing has to be
+// laid out or painted again, and the new page can be used from the start.
+export component PageTurn inherits Rectangle {
+    // From 0, the old page, to 1, the new one.
+    in property <float> t;
+    // How far the two are from their place.
+    in property <length> old-x;
+    in property <length> old-y;
+    in property <length> new-x;
+    in property <length> new-y;
+    private property <bool> over: Shell.turn.kind > 1;
+    // The one that lies under the other gets a little smaller and darker.
+    private property <float> back: Shell.turn.kind == 2 ? root.t : 1 - root.t;
+    private property <float> size: 1 - 0.06 * root.back;
+    private property <length> round: 18px;
+    clip: true;
+    background: Theme.surface-container;
+
+    if !root.over: OldPage { x: root.old-x; width: root.width; height: root.height; }
+    if !root.over: NewPage { x: root.new-x; width: root.width; height: root.height; }
+
+    if Shell.turn.kind == 2: OldPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; }
+    if Shell.turn.kind == 3: NewPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; }
+    if root.over: Rectangle { background: Colors.black.with-alpha(0.35 * root.back); }
+    if Shell.turn.kind == 2: NewPage { x: 0px; y: root.new-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); }
+    if Shell.turn.kind == 3: OldPage { x: 0px; y: root.old-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); }
 }

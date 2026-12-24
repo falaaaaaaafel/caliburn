@@ -12,7 +12,7 @@ use crate::cef_engine::{View, ViewId};
 use crate::config::Tabs;
 use crate::services;
 use crate::system::memory::{Memory, Room};
-use crate::ui::{Frame, Popover, TabDrag};
+use crate::ui::{Frame, Popover, TabDrag, Turn};
 
 const CLOSED_LIMIT: usize = 30;
 /// A page that does not answer "may I close you?" is closed anyway.
@@ -93,12 +93,22 @@ impl App {
         let scale = self.ui.window().scale_factor();
         let mut out = Frame::default();
         let newest = view.surface.frame();
+        if surface == 0 {
+            *self.last_view.borrow_mut() = Some(view.surface.clone());
+        }
         let painted = lock(&view.painted).take();
         self.glass_page(surface, newest.clone(), painted);
         if let Some(frame) = newest {
             out.page = frame.image();
             let size = out.page.size();
             (out.width, out.height) = (size.width as f32 / scale, size.height as f32 / scale);
+            self.is_awake();
+        } else if let Some(picture) = self.picture_while_waking(view.id) {
+            // The page comes back as it was, only less sharp, until it has loaded.
+            let size = picture.size();
+            out.width = self.sizes.get()[surface].0;
+            out.height = out.width * size.height as f32 / size.width as f32;
+            out.page = picture;
         }
         let rect = crate::cef_engine::view::lock(&view.popup_rect).clone();
         if let (Some(rect), Some(frame)) = (rect, view.popup.frame()) {
@@ -158,6 +168,11 @@ impl App {
         }
         let hidden: Vec<ViewId> = self.shown.borrow().iter().filter(|v| !visible.contains(v)).copied().collect();
         for view in self.views().iter().filter(|v| hidden.contains(&v.id)) {
+            // Not in the condition: the tabs would stay borrowed until its end.
+            let tab = self.strip.borrow_mut().by_view(view.id).map(|t| t.id);
+            if let Some(tab) = tab {
+                self.take_picture(tab);
+            }
             view.set_focus(false);
             view.set_visible(false);
         }
@@ -282,7 +297,15 @@ impl App {
         later(Duration::ZERO, |app| app.ui.invoke_focus_omnibox());
     }
 
+    /// Bring a tab to the front.
     pub(super) fn select(&self, id: TabId) {
+        self.put_in_front(id);
+        self.close_cards();
+    }
+
+    /// The same while its card stays a card.
+    fn put_in_front(&self, id: TabId) {
+        self.turn_to(id);
         let changed = {
             let mut strip = self.strip.borrow_mut();
             if strip.index(id).is_none() {
@@ -312,6 +335,41 @@ impl App {
                 later(Duration::ZERO, App::let_tabs_sleep);
             }
         }
+    }
+
+    /// Show the way from the page in front to that of `id`: tabs lie side by side, a new one rises in
+    /// front of the others, a closed one falls away.
+    fn turn_to(&self, id: TabId) {
+        let shell = self.shell();
+        let time = Duration::from_millis(shell.get_turn_time() as u64);
+        let kind = {
+            let strip = self.strip.borrow();
+            let split = strip.split.is_some_and(|(a, b)| [a, b].iter().any(|t| *t == id || *t == strip.active));
+            if time.is_zero() || strip.active == id || split || !self.ready.get() || self.cards.is_open() || shell.get_cards() {
+                return;
+            }
+            match (strip.index(strip.active), strip.index(id)) {
+                _ if self.entering.borrow().contains(&id) => 2,
+                (Some(old), Some(new)) => i32::from(new < old),
+                // The one in front is closed.
+                (None, _) => 3,
+                (_, None) => return,
+            }
+        };
+        let Some(old) = self.frames.row_data(0).filter(|f| f.width > 0.0) else { return };
+        // The page may be gone before its picture is.
+        self.turned.borrow_mut().push_back(self.last_view.borrow().clone());
+        self.glass.page_leaves();
+        shell.set_turn(Turn { kind, page: old.page, width: old.width, height: old.height });
+        shell.set_turn_side(!shell.get_turn_side());
+        later(time + Duration::from_millis(50), |app| {
+            let mut turned = app.turned.borrow_mut();
+            turned.pop_front();
+            if turned.is_empty() {
+                app.shell().set_turn(Turn::default());
+                app.glass.page_has_left();
+            }
+        });
     }
 
     pub(super) fn select_neighbour(&self, step: i32) {
@@ -414,7 +472,7 @@ impl App {
         match next {
             None if closes_window => self.quit(),
             None => self.new_tab(),
-            Some(next) if was_active => self.select(next),
+            Some(next) if was_active => self.put_in_front(next),
             Some(_) => {
                 self.show_panes();
                 self.sync();
@@ -439,7 +497,7 @@ impl App {
             let from = strip.index(keep).unwrap_or(0);
             strip.tabs.iter().enumerate().filter(|(i, t)| t.id != keep && !t.pinned && (!after_only || *i > from)).map(|(_, t)| t.id).collect()
         };
-        self.select(keep);
+        self.put_in_front(keep);
         ids.into_iter().for_each(|id| self.close_tab(id));
     }
 

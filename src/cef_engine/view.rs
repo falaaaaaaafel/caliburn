@@ -338,6 +338,17 @@ impl View {
         });
     }
 
+    /// Give `then` a small picture of the page as it is on the screen now, on another thread.
+    pub fn picture(&self, then: impl FnOnce(slint::SharedPixelBuffer<slint::Rgba8Pixel>) + Send + 'static) {
+        // Holds the frame, whatever becomes of the page in the meantime.
+        let surface = self.surface.clone();
+        on_ui(move || {
+            if let Some(small) = surface.small() {
+                then(small);
+            }
+        });
+    }
+
     pub fn set_focus(&self, focused: bool) {
         self.with_host(move |_, host| host.set_focus(i32::from(focused)));
     }
