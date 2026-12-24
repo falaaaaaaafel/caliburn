@@ -697,7 +697,9 @@ mod tests {
     #[test]
     fn a_password_that_was_sent_is_wiped() {
         let secret = zeroize::Zeroizing::new("SENT ONCE, READ ONCE, AND FORGOTTEN AFTER THAT".to_lowercase());
-        let sent = zeroize::Zeroizing::new(format!(r#"{{"id":1,"master":"{0}","list":[{{"password":"{0}"}}]}}"#, *secret).into_bytes());
+        // Room for all of it: a buffer that grows would leave a copy behind, and the search would find that one.
+        let mut sent = zeroize::Zeroizing::new(Vec::with_capacity(512));
+        std::io::Write::write_fmt(&mut *sent, format_args!(r#"{{"id":1,"master":"{0}","list":[{{"password":"{0}"}}]}}"#, *secret)).unwrap();
         let trace = crate::vault::memory::Trace::of(secret.as_bytes());
         let body = Body::parse(&sent);
         assert_eq!(text(&body.0, "master"), *secret);
