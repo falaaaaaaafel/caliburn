@@ -187,6 +187,7 @@ impl App {
             "print" => self.open_popover(Popover::Print),
 
             "toggle-shield" => self.toggle_shield(),
+            "toggle-strict" => self.toggle_strict(),
             "show-popup" => {
                 let blocked = {
                     let mut strip = self.strip.borrow_mut();
@@ -237,10 +238,10 @@ impl App {
         }
     }
 
-    /// `prism://<name>/` in a tab of its own; an open one is reused.
+    /// `caliburn://<name>/` in a tab of its own; an open one is reused.
     pub(super) fn open_page(&self, name: &str) {
         self.close_popover();
-        let url = if name.contains('/') { format!("prism://{name}") } else { format!("prism://{name}/") };
+        let url = if name.contains('/') { format!("caliburn://{name}") } else { format!("caliburn://{name}/") };
         let base = |u: &str| u.split('#').next().unwrap_or_default().to_string();
         let open = self.strip.borrow().tabs.iter().find(|t| base(&t.url) == base(&url)).map(|t| t.id);
         let on_start_page = self.strip.borrow().active_tab().filter(|t| t.url == super::NEW_TAB).map(|t| t.id);
@@ -458,19 +459,20 @@ impl App {
         let (certificate, refused_page) = {
             let strip = self.strip.borrow();
             let tab = strip.active_tab();
-            (tab.and_then(|t| t.certificate.clone()), tab.is_some_and(|t| t.url.starts_with("prism://certerror/")))
+            (tab.and_then(|t| t.certificate.clone()), tab.is_some_and(|t| t.url.starts_with("caliburn://certerror/")))
         };
         let shell = self.shell();
         let web = url.starts_with("http");
         // (level, status, sentence): level 0 is neutral, 1 secure, 2 not secure, 3 invalid certificate.
         let (level, status, security) = match (&certificate, web) {
-            _ if url.starts_with("prism://") => (0, "Prism page", "This page is part of Prism."),
+            _ if url.starts_with("caliburn://") => (0, "Caliburn page", "This page is part of Caliburn."),
             _ if url.starts_with("chrome-extension://") => (0, "Extension page", "This page belongs to an extension."),
             (_, false) => (0, "Not a web page", "This page is not from the web."),
-            (_, _) if refused_page => (3, "Invalid certificate", "Prism blocked this site because its certificate cannot be trusted."),
+            (_, _) if refused_page => (3, "Invalid certificate", "Caliburn blocked this site because its certificate cannot be trusted."),
             (Some(c), _) if c.valid => (1, "Secure", "The connection is encrypted and the certificate of this site is trusted."),
             (Some(_), _) => (3, "Invalid certificate", "The certificate of this site is not valid. Others may be reading along."),
-            (None, _) if url.starts_with("https://") => (1, "Secure", "The connection is encrypted."),
+            (None, _) if url.starts_with("https://") => (0, "Encrypted", "The connection is encrypted. Caliburn is still checking who is on the other side."),
+            (None, _) if sites::is_this_computer(&host) => (0, "This computer", "This page comes from a program on this computer. Nothing goes over the network."),
             (None, _) => (2, "Not secure", "The connection is not encrypted. Do not enter passwords here."),
         };
         shell.set_site_host(if host.is_empty() { url } else { host.clone() }.into());
@@ -512,6 +514,27 @@ impl App {
         if [sites::COOKIES, sites::JAVASCRIPT].contains(&key) {
             self.toast_with("Reload the page to apply this.", "Reload", |app| app.command("reload"));
         }
+    }
+
+    /// A page keeps the process it was started in, and with it the compiler or its absence. So the tab is
+    /// opened anew, not reloaded.
+    fn toggle_strict(&self) {
+        let host = crate::services::host_of(&self.active_url());
+        let sites = &self.services.sites;
+        let value = if sites.trusts(&host) { "block" } else { "allow" };
+        sites.set(&sites::site_of(&host), sites::TRUST, Some(value));
+        self.close_popover();
+        let view = {
+            let mut strip = self.strip.borrow_mut();
+            let active = strip.active;
+            strip.get_mut(active).and_then(|tab| tab.view.take())
+        };
+        if let Some(view) = view {
+            self.forget_view(view.id);
+            view.close();
+        }
+        self.show_panes();
+        self.sync();
     }
 
     fn toggle_shield(&self) {

@@ -102,7 +102,9 @@ fn duration(seconds: u64) -> String {
 
 /// A plain file name, whatever the server suggested.
 pub fn safe_name(name: &str) -> String {
-    let name: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+    // These turn "photo\u{202e}gpj.exe" into something that reads "photoexe.jpg".
+    let invisible = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let name: String = name.chars().filter(|c| !invisible(*c)).map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
     let name = name.trim().trim_start_matches('.').trim();
     let mut out = String::new();
     for c in name.chars() {
@@ -181,7 +183,7 @@ impl Downloads {
                     let entry = Active { record, callback: None, received: 0, total: offer.total, speed: 0, paused: false };
                     self.lock().insert(offer.id, entry);
                 }
-                Err(err) => eprintln!("prism: a download is missing from the list: {err:#}"),
+                Err(err) => eprintln!("caliburn: a download is missing from the list: {err:#}"),
             }
             self.native.kept(offer.id);
             callback.cont(Some(&target.to_string_lossy().as_ref().into()), 0);

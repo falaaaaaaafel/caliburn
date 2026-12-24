@@ -1,4 +1,4 @@
-//! Who may see and change saved passwords: the gate in front of `prism://passwords`.
+//! Who may see and change saved passwords: the gate in front of `caliburn://passwords`.
 //!
 //! This is apart from the vault's own lock. The vault is locked while its key
 //! is not in memory, which only happens with a master password. The gate asks
@@ -20,7 +20,7 @@
 //! Every master password goes through [`AuthGate::try_master`], also where only
 //! the vault is opened. After [`FREE_TRIES`] wrong ones in a row it looks at no
 //! other for a while. The system's own question is not held up by this: PAM
-//! has its own limit. The count is kept in memory, so it ends with Prism.
+//! has its own limit. The count is kept in memory, so it ends with Caliburn.
 //!
 //! Every change of the lock goes through [`AuthGate`]. Times are `Instant`s, so
 //! changing the clock does nothing. `Instant` stands still while the computer
@@ -98,7 +98,7 @@ impl std::fmt::Display for Refused {
             Refused::Busy => "Answer the question that is already open first.",
             Refused::NeedsMaster => "Enter your master password.",
             Refused::NeedsSetup => {
-                "Prism cannot check that it is you: this system offers no way to ask for your password. \
+                "Caliburn cannot check that it is you: this system offers no way to ask for your password. \
                  Set a master password in Settings → Passwords, then try again."
             }
             Refused::WrongMaster => "Wrong master password.",
@@ -121,7 +121,7 @@ pub enum SystemCheck {
     Denied,
     /// Polkit wants to ask, but no agent in the session can show the question.
     AgentMissing,
-    /// Polkit cannot be reached or does not know Prism's action.
+    /// Polkit cannot be reached or does not know Caliburn's action.
     Unavailable(String),
 }
 

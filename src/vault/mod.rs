@@ -3,9 +3,10 @@
 //! Passwords are sealed with AES-256-GCM under a random key per profile; site
 //! and user name are authenticated with it, so a row cannot be moved to
 //! another site. The key lives in the desktop keyring (Secret Service:
-//! KWallet, GNOME Keyring, KeePassXC). Without one it is kept in a file only
-//! the user can read. With a master password the key is stored wrapped, and
-//! the vault stays locked until the password is entered.
+//! KWallet, GNOME Keyring, KeePassXC). With a master password the key is stored
+//! wrapped, and the vault stays locked until the password is entered. Without
+//! either there is nowhere to keep the key, and no login is saved: a key in a
+//! plain file next to what it opens would only look like protection.
 //!
 //! Which keyring answers can change from one login to the next when several are
 //! installed. So a key only counts if it opens the saved logins, and if the
@@ -23,9 +24,10 @@ pub mod memory;
 mod providers;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use aes_gcm::aead::{Aead, Payload};
@@ -111,11 +113,17 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Store {
     Keyring,
+    /// A plain file in the profile's folder. Only the tests may do this.
+    #[cfg(test)]
     File,
+    /// A system without a keyring.
+    #[cfg(test)]
+    Nowhere,
 }
 
 pub struct Vault {
     profile: String,
+    #[cfg(test)]
     key_file: PathBuf,
     store: Store,
     /// Bus names of the keyrings to ask when the usual one lacks the key.
@@ -132,6 +140,17 @@ impl std::fmt::Display for Locked {
     }
 }
 impl std::error::Error for Locked {}
+
+/// There is no keyring, and no master password either.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoPlace;
+
+impl std::fmt::Display for NoPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Caliburn found no unlocked keyring to keep the key of your passwords in, so nothing was saved. Set a master password in Settings, under Passwords, and try again.")
+    }
+}
+impl std::error::Error for NoPlace {}
 
 /// `scheme://host[:port]` of an http(s) address.
 pub fn origin_of(url: &str) -> Option<String> {
@@ -191,9 +210,13 @@ fn context(origin: &str, username: &str) -> String {
 
 impl Vault {
     pub fn new(profile: &str, dir: &Path, _db: &Database) -> Self {
-        let store = if cfg!(test) { Store::File } else { Store::Keyring };
-        let providers = if cfg!(test) { Vec::new() } else { providers::KNOWN.map(String::from).to_vec() };
-        Self { profile: profile.into(), key_file: dir.join("vault.key"), store, providers, key: Mutex::default() }
+        #[cfg(test)]
+        return Self { profile: profile.into(), key_file: dir.join("vault.key"), store: Store::File, providers: Vec::new(), key: Mutex::default() };
+        #[cfg(not(test))]
+        {
+            let _ = dir;
+            Self { profile: profile.into(), store: Store::Keyring, providers: providers::KNOWN.map(String::from).to_vec(), key: Mutex::default() }
+        }
     }
 
     #[cfg(test)]
@@ -211,6 +234,11 @@ impl Vault {
 
     /// The vault key, created on first use. May wait for a keyring prompt.
     fn key(&self, db: &Database) -> Result<Key> {
+        self.key_kept(db, |key| self.store_key(key))
+    }
+
+    /// The same; `keep` puts a new key where the next start finds it.
+    fn key_kept(&self, db: &Database, keep: impl FnOnce(&Key) -> Result<()>) -> Result<Key> {
         let mut slot = self.key.lock().map_err(|_| anyhow!("vault lock"))?;
         if let Some(key) = &*slot {
             return Ok(key.clone());
@@ -226,7 +254,7 @@ impl Vault {
                     bail!("No running keyring has the key of your saved passwords. If it is in another one, such as KWallet or GNOME Keyring, start that one and try again. The passwords themselves are still saved.");
                 }
                 let key = Key::random()?;
-                self.store_key(&key)?;
+                keep(&key)?;
                 key
             }
         };
@@ -239,7 +267,8 @@ impl Vault {
         let fits = |key: &Key| records.is_empty() || records.iter().any(|c| unseal(key, &c.secret, &context(&c.origin, &c.username)).is_ok());
         let pick = |found: Vec<Zeroizing<Vec<u8>>>| found.iter().filter_map(|k| Key::from_slice(k)).find(fits);
 
-        if let Ok(bytes) = std::fs::read(&self.key_file).map(Zeroizing::new) {
+        #[cfg(test)]
+        if self.store == Store::File && let Ok(bytes) = std::fs::read(&self.key_file).map(Zeroizing::new) {
             let key = Key::from_slice(&bytes).with_context(|| format!("{} is damaged", self.key_file.display()))?;
             if fits(&key) {
                 return Ok(Some(key));
@@ -255,7 +284,7 @@ impl Vault {
                 }
                 Err(keyring::Error::NoItem) => {}
                 Err(err) => {
-                    eprintln!("prism: the vault key cannot be read from the keyring: {err}");
+                    eprintln!("caliburn: the vault key cannot be read from the keyring: {err}");
                     failure = Some(err);
                 }
             }
@@ -267,12 +296,12 @@ impl Vault {
             match providers::find(provider, &self.profile) {
                 Ok(found) => {
                     if let Some(key) = pick(found) {
-                        eprintln!("prism: the vault key was found in the keyring {provider}");
+                        eprintln!("caliburn: the vault key was found in the keyring {provider}");
                         return Ok(Some(key));
                     }
                 }
                 Err(err) => {
-                    eprintln!("prism: the vault key cannot be read from {provider}: {err}");
+                    eprintln!("caliburn: the vault key cannot be read from {provider}: {err}");
                     failure = Some(err);
                 }
             }
@@ -287,33 +316,31 @@ impl Vault {
     }
 
     fn store_key(&self, key: &Key) -> Result<()> {
-        if self.store == Store::Keyring {
-            match keyring::set(&self.profile, &*key.0) {
-                Ok(()) => return Ok(()),
-                Err(err) => eprintln!("prism: no usable keyring ({err}); the vault key is kept in a private file"),
-            }
+        match self.store {
+            Store::Keyring => keyring::set(&self.profile, &*key.0).map_err(|err| {
+                eprintln!("caliburn: the vault key was not stored: {err}");
+                NoPlace.into()
+            }),
+            #[cfg(test)]
+            Store::File => Ok(std::fs::write(&self.key_file, *key.0)?),
+            #[cfg(test)]
+            Store::Nowhere => Err(NoPlace.into()),
         }
-        let _ = std::fs::remove_file(&self.key_file);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&self.key_file)
-            .and_then(|mut f| f.write_all(&*key.0))
-            .with_context(|| format!("cannot write {}", self.key_file.display()))
     }
 
     /// Protect the vault with a password, or (with `None`) go back to the keyring.
     pub fn set_master_password(&self, db: &Database, password: Option<&str>) -> Result<()> {
-        let key = self.key(db)?;
         match password {
             Some(password) => {
+                // A new key needs no other place: the password is about to protect it.
+                let key = self.key_kept(db, |_| Ok(()))?;
                 if password.chars().count() < 8 {
                     bail!("Use a master password with at least 8 characters.");
                 }
                 let salt = random::<16>()?;
-                let wrapped = seal(&stretch(password, &salt)?, &*key.0, "prism-vault")?;
+                let wrapped = seal(&stretch(password, &salt)?, &*key.0, "caliburn-vault")?;
                 db.set_setting(WRAPPED, &STANDARD.encode([salt.as_slice(), &wrapped].concat()))?;
+                #[cfg(test)]
                 let _ = std::fs::remove_file(&self.key_file);
                 if self.store == Store::Keyring {
                     let _ = keyring::delete(&self.profile);
@@ -321,11 +348,12 @@ impl Vault {
                 // A copy left in any keyring would open the vault without the password.
                 for provider in &self.providers {
                     if let Err(err) = providers::delete(provider, &self.profile, &*key.0) {
-                        eprintln!("prism: the vault key may still be in {provider}: {err}");
+                        eprintln!("caliburn: the vault key may still be in {provider}: {err}");
                     }
                 }
             }
             None => {
+                let key = self.key(db)?;
                 self.store_key(&key)?;
                 db.remove_setting(WRAPPED)?;
             }
@@ -338,7 +366,7 @@ impl Vault {
         let stored = db.setting(WRAPPED)?.context("no master password is set")?;
         let bytes = STANDARD.decode(stored).context("the vault header is damaged")?;
         let (salt, wrapped) = bytes.split_at_checked(16).context("the vault header is damaged")?;
-        let key = unseal(&stretch(password, salt)?, wrapped, "prism-vault").map_err(|_| auth::Refused::WrongMaster)?;
+        let key = unseal(&stretch(password, salt)?, wrapped, "caliburn-vault").map_err(|_| auth::Refused::WrongMaster)?;
         *self.key.lock().map_err(|_| anyhow!("vault lock"))? = Some(Key::from_slice(&key).context("the vault header is damaged")?);
         Ok(())
     }
@@ -496,13 +524,13 @@ pub mod keyring {
     }
 
     pub(super) fn attributes(profile: &str) -> HashMap<String, String> {
-        HashMap::from([("application".into(), "prism-browser".into()), ("profile".into(), profile.into())])
+        HashMap::from([("application".into(), "caliburn-browser".into()), ("profile".into(), profile.into())])
     }
 
     pub(super) fn on_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("prism-keyring".into())
+            .name("caliburn-keyring".into())
             .spawn(move || {
                 let _ = tx.send(f());
             })
@@ -554,10 +582,26 @@ pub mod keyring {
         })
     }
 
+    /// Whether a keyring answers on the session bus, or would start if it were asked. Does not wake it.
+    pub fn exists() -> bool {
+        on_thread(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| Error::Other(e.to_string()))?;
+            let asked = async {
+                let bus = zbus::Connection::session().await?;
+                let dbus = zbus::fdo::DBusProxy::new(&bus).await?;
+                let name = zbus::names::BusName::try_from("org.freedesktop.secrets")?;
+                Ok::<_, zbus::Error>(dbus.name_has_owner(name.clone()).await? || dbus.list_activatable_names().await?.iter().any(|n| n.as_str() == name.as_str()))
+            };
+            let asked = async { tokio::time::timeout(Duration::from_secs(3), asked).await };
+            Ok(matches!(runtime.block_on(asked), Ok(Ok(true))))
+        })
+        .unwrap_or(false)
+    }
+
     pub fn set(profile: &str, key: &[u8]) -> Result<()> {
         let (attributes, key) = (attributes(profile), Zeroizing::new(key.to_vec()));
         run(move |c| {
-            c.create_item("Prism password vault", borrowed(&attributes), &key, true, "application/octet-stream").map_err(classify)?;
+            c.create_item("Caliburn password vault", borrowed(&attributes), &key, true, "application/octet-stream").map_err(classify)?;
             Ok(())
         })
     }
@@ -596,8 +640,28 @@ mod tests {
         // A row copied to another site does not decrypt.
         db.put_credential("https://evil.test", "me", &record.secret).unwrap();
         assert!(vault.export(&db).is_err());
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(dir.path().join("vault.key")).unwrap().permissions().mode() & 0o777, 0o600);
+        drop(dir);
+    }
+
+    #[test]
+    fn without_a_keyring_only_a_master_password_keeps_logins() {
+        let (dir, db, mut vault) = fixture();
+        vault.store = Store::Nowhere;
+        let refused = vault.save(&db, "https://a.test", "me", "hunter2").unwrap_err();
+        assert!(refused.is::<NoPlace>(), "{refused:#}");
+        assert!(db.credentials(None).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no key may lie next to the vault");
+
+        vault.set_master_password(&db, Some("a long phrase")).unwrap();
+        vault.save(&db, "https://a.test", "me", "hunter2").unwrap();
+        vault.lock(&db);
+        assert!(vault.export(&db).is_err());
+        vault.unlock(&db, "a long phrase").unwrap();
+        assert_eq!(vault.export(&db).unwrap()[0].password, "hunter2");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // Going back would leave the key nowhere: refused, and the password stays in force.
+        assert!(vault.set_master_password(&db, None).unwrap_err().is::<NoPlace>());
+        assert!(vault.has_master_password(&db));
     }
 
     #[test]
@@ -617,13 +681,13 @@ mod tests {
         std::fs::remove_file(dir.path().join("vault.key")).unwrap();
         let (server, items) = fake::serve(name, lock, vec![vec![7; 32], key]).await?;
         let mut vault = Vault::in_file(dir.path(), &db);
-        vault.providers = vec!["test.prism.NotRunning".into(), name.into()];
+        vault.providers = vec!["test.caliburn.NotRunning".into(), name.into()];
         Some((dir, db, vault, server, items))
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_key_in_another_keyring_is_found_and_removed_for_a_master_password() {
-        let Some((_dir, db, vault, _server, items)) = stranded("test.prism.Open", Lock::Open).await else { return };
+        let Some((_dir, db, vault, _server, items)) = stranded("test.caliburn.Open", Lock::Open).await else { return };
         assert_eq!(vault.export(&db).unwrap()[0].password, "pw");
         vault.set_master_password(&db, Some("a long phrase")).unwrap();
         // Only the vault's own key goes.
@@ -635,9 +699,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_locked_keyring_is_not_a_missing_key() {
-        let Some((_dir, db, vault, _server, _)) = stranded("test.prism.Unlocks", Lock::Unlocks).await else { return };
+        let Some((_dir, db, vault, _server, _)) = stranded("test.caliburn.Unlocks", Lock::Unlocks).await else { return };
         assert_eq!(vault.export(&db).unwrap()[0].password, "pw");
-        let Some((_dir, db, vault, _server, items)) = stranded("test.prism.Dismissed", Lock::Dismissed).await else { return };
+        let Some((_dir, db, vault, _server, items)) = stranded("test.caliburn.Dismissed", Lock::Dismissed).await else { return };
         let err = vault.set_master_password(&db, Some("a long phrase")).unwrap_err().to_string();
         assert!(err.contains("Unlock the keyring"), "{err}");
         assert!(!vault.has_master_password(&db) && items.lock().unwrap().iter().all(Option::is_some));

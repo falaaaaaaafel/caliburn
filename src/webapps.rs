@@ -1,5 +1,5 @@
 //! Sites installed as desktop apps: a `.desktop` entry that starts
-//! `prism --app=<url>`, and an icon beside it.
+//! `caliburn --app=<url>`, and an icon beside it.
 //!
 //! The entries themselves are the list of installed apps; there is no second
 //! record to fall out of step with what the desktop shows.
@@ -13,7 +13,7 @@ use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const PREFIX: &str = "prism-app-";
+pub const PREFIX: &str = "caliburn-app-";
 pub const ICON_SIZE: u32 = 256;
 pub const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 
@@ -95,9 +95,9 @@ fn entry_text(exec: &Path, app: &WebApp) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={name}\nComment={comment}\n\
          Exec={exe} {url} {profile}\nIcon={id}\nTerminal=false\nStartupNotify=true\nStartupWMClass={id}\n\
-         Categories=Network;\nX-Prism-URL={app_url}\nX-Prism-Profile={raw_profile}\n",
+         Categories=Network;\nX-Caliburn-URL={app_url}\nX-Caliburn-Profile={raw_profile}\n",
         name = value(&app.name),
-        comment = value(&format!("{} (Prism web app)", crate::services::host_of(&app.url))),
+        comment = value(&format!("{} (Caliburn web app)", crate::services::host_of(&app.url))),
         exe = exec_argument(&exec.to_string_lossy()),
         url = exec_argument(&format!("--app={}", app.url)),
         profile = exec_argument(&format!("--profile={}", app.profile)),
@@ -136,7 +136,7 @@ pub fn install(data: &Path, exec: &Path, app: &WebApp, icon: &Icon) -> Result<()
 
 fn parse_entry(id: &str, text: &str) -> Option<WebApp> {
     let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(unvalue);
-    Some(WebApp { id: id.to_string(), name: field("Name")?, url: field("X-Prism-URL")?, profile: field("X-Prism-Profile")? })
+    Some(WebApp { id: id.to_string(), name: field("Name")?, url: field("X-Caliburn-URL")?, profile: field("X-Caliburn-Profile")? })
 }
 
 /// The installed apps, by name.
@@ -157,7 +157,7 @@ pub fn list(data: &Path) -> Vec<WebApp> {
 
 pub fn uninstall(data: &Path, id: &str) -> Result<()> {
     if !valid_id(id) {
-        bail!("this is not an app of Prism");
+        bail!("this is not an app of Caliburn");
     }
     std::fs::remove_file(entry_path(data, id)).context("the app is not installed")?;
     for icon in icon_paths(data, id) {
@@ -202,7 +202,7 @@ pub fn encode_png(canvas: &RgbaImage) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// What Prism takes from a Web App Manifest.
+/// What Caliburn takes from a Web App Manifest.
 #[derive(Debug, Default, PartialEq)]
 pub struct Manifest {
     pub name: String,
@@ -268,18 +268,18 @@ mod tests {
         let a = app_id("https://hub.atk.pro/", "default");
         assert_eq!(a, app_id("https://hub.atk.pro/", "default"));
         assert_ne!(a, app_id("https://hub.atk.pro/", "work"));
-        assert!(a.starts_with("prism-app-hub-atk-pro-") && valid_id(&a));
-        assert!(!valid_id("prism") && !valid_id("prism-app-../x") && !valid_id("prism-app-"));
+        assert!(a.starts_with("caliburn-app-hub-atk-pro-") && valid_id(&a));
+        assert!(!valid_id("caliburn") && !valid_id("caliburn-app-../x") && !valid_id("caliburn-app-"));
     }
 
     #[test]
     fn entry_and_icon_are_written_listed_and_removed() {
         let dir = tempfile::tempdir().unwrap();
         let app = app();
-        install(dir.path(), Path::new("/opt/My Apps/prism"), &app, &Icon::Png(encode_png(&launcher_canvas(&png(64, 32)).unwrap()).unwrap())).unwrap();
+        install(dir.path(), Path::new("/opt/My Apps/caliburn"), &app, &Icon::Png(encode_png(&launcher_canvas(&png(64, 32)).unwrap()).unwrap())).unwrap();
         let entry = std::fs::read_to_string(dir.path().join(format!("applications/{}.desktop", app.id))).unwrap();
         assert!(entry.contains("Name=ATK Hub\n"), "{entry}");
-        assert!(entry.contains("Exec=\"/opt/My Apps/prism\" \"--app=https://hub.atk.pro/\" \"--profile=default\"\n"), "{entry}");
+        assert!(entry.contains("Exec=\"/opt/My Apps/caliburn\" \"--app=https://hub.atk.pro/\" \"--profile=default\"\n"), "{entry}");
         assert!(entry.contains(&format!("StartupWMClass={}\n", app.id)));
         assert!(entry.contains(&format!("Icon={}\n", app.id)));
         let icon = dir.path().join(format!("icons/hicolor/256x256/apps/{}.png", app.id));
@@ -290,7 +290,7 @@ mod tests {
         uninstall(dir.path(), &app.id).unwrap();
         assert!(!icon.exists() && list(dir.path()).is_empty());
         assert!(uninstall(dir.path(), &app.id).is_err());
-        assert!(uninstall(dir.path(), "prism").is_err(), "Prism's own entry is not an app");
+        assert!(uninstall(dir.path(), "caliburn").is_err(), "Caliburn's own entry is not an app");
     }
 
     #[test]

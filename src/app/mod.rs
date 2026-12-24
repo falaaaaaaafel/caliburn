@@ -56,7 +56,7 @@ pub use windows::{on_every_window, on_ui_thread, on_view};
 use windows::later;
 use strip::{Strip, Tab, TabId};
 
-pub const NEW_TAB: &str = "prism://newtab/";
+pub const NEW_TAB: &str = "caliburn://newtab/";
 const SESSION_KEY: &str = "session";
 const SPLIT_KEY: &str = "split_ratio";
 /// How long the first pages wait for extensions, so that they are covered by them.
@@ -150,7 +150,7 @@ pub struct App {
 }
 
 pub fn notify_error(message: String) {
-    eprintln!("prism: {message}");
+    eprintln!("caliburn: {message}");
     on_ui_thread(move |app| app.error(&message));
 }
 
@@ -209,7 +209,7 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
     slint::set_xdg_app_id(app_id).context("cannot set the application id")?;
     let ui = AppWindow::new()?;
     let (writer, jobs) = mpsc::channel::<Write>();
-    std::thread::Builder::new().name("prism-db".into()).spawn(move || {
+    std::thread::Builder::new().name("caliburn-db".into()).spawn(move || {
         for job in jobs {
             job(&services::db());
         }
@@ -288,13 +288,13 @@ fn in_browser<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
     if browser().is_none()
         && let Err(err) = create(services::get(), Start::Browser(None))
     {
-        notify_error(format!("Prism's window could not be opened: {err:#}"));
+        notify_error(format!("Caliburn's window could not be opened: {err:#}"));
     }
     let browser = browser()?;
     Some(windows::enter(&browser, f))
 }
 
-/// Another `prism` was started for this profile.
+/// Another `caliburn` was started for this profile.
 fn relaunched(mut args: Vec<String>, app: Option<String>) {
     if let Some(url) = app {
         match crate::webapps::app_url(&url) {
@@ -394,7 +394,7 @@ impl App {
                 windows::on_window(id, App::graphics_ready);
             }
         }) {
-            eprintln!("prism: pages are drawn from memory: {err}");
+            eprintln!("caliburn: pages are drawn from memory: {err}");
             surface::init_without_gl(id);
             later(Duration::ZERO, App::graphics_ready);
         }
@@ -430,7 +430,7 @@ impl App {
             self.open_typed(&url);
         }
         self.show_panes();
-        let start_page = self.strip.borrow().active_tab().is_some_and(|t| t.url.starts_with("prism://newtab"));
+        let start_page = self.strip.borrow().active_tab().is_some_and(|t| t.url.starts_with("caliburn://newtab"));
         if start_page { self.ui.invoke_focus_omnibox() } else { self.ui.invoke_focus_page() }
         if !self.is_app() {
             self.start_sleep_timer();
@@ -547,7 +547,7 @@ impl App {
             };
             apply(crate::system::desktop::prefers_dark().await);
             if let Err(err) = crate::system::desktop::watch_scheme(apply).await {
-                eprintln!("prism: the desktop's colour scheme is not followed: {err}");
+                eprintln!("caliburn: the desktop's colour scheme is not followed: {err}");
             }
         });
     }
@@ -577,7 +577,7 @@ impl App {
         }
         let page = self.strip.borrow().active_tab().map(Tab::label).unwrap_or_default();
         let profiles = self.services.profiles.list().len();
-        if profiles > 1 { format!("{page} — {} — Prism", self.services.profile().name) } else { format!("{page} — Prism") }.into()
+        if profiles > 1 { format!("{page} — {} — Caliburn", self.services.profile().name) } else { format!("{page} — Caliburn") }.into()
     }
 
     /// Put the window in or out of full screen.
@@ -768,7 +768,7 @@ impl App {
         if let Ok(json) = serde_json::to_string(&self.strip.borrow().save()) {
             self.write(move |db| {
                 if let Err(err) = db.set_setting(SESSION_KEY, &json) {
-                    eprintln!("prism: the open tabs were not saved: {err:#}");
+                    eprintln!("caliburn: the open tabs were not saved: {err:#}");
                 }
             });
         }
@@ -988,24 +988,27 @@ impl App {
             let url = &*shown;
             let web = url.starts_with("http://") || url.starts_with("https://");
             // The warning page stands for a site whose certificate is refused, even before its details arrive.
-            let certificate_ok = tab.certificate.as_ref().is_none_or(|c| c.valid) && !tab.url.starts_with("prism://certerror/");
+            // Neither good nor bad until the certificate has been looked at.
+            let certificate = tab.certificate.as_ref().map(|c| c.valid);
+            let refused = certificate == Some(false) || tab.url.starts_with("caliburn://certerror/");
             let blocked = tab.view.as_ref().map_or(0, |v| v.blocked.load(std::sync::atomic::Ordering::Relaxed));
             let zoom = self.services.sites.zoom(url, self.services.config().appearance.default_zoom);
             if !self.ui.get_omnibox_focused() {
                 shell.set_url(address::display(url).into());
             }
             shell.set_web(web);
-            shell.set_secure(url.starts_with("https://") && certificate_ok);
-            shell.set_insecure(url.starts_with("http://") || !certificate_ok);
+            shell.set_secure(url.starts_with("https://") && certificate == Some(true) && !refused);
+            shell.set_insecure(url.starts_with("http://") && !crate::sites::is_this_computer(&services::host_of(url)) || refused);
             shell.set_can_back(tab.back);
             shell.set_can_forward(tab.forward);
             shell.set_loading(tab.loading);
             shell.set_progress(tab.progress);
             shell.set_zoom((zoom * 100.0).round() as i32);
             shell.set_shield(self.services.sites.shield_on(url));
+            shell.set_strict(web && !self.services.sites.trusts(&services::host_of(url)));
             shell.set_blocked(blocked as i32);
             shell.set_popup_blocked(tab.blocked_popup.is_some());
-            shell.set_reader(tab.readable || url.starts_with("prism://reader/"));
+            shell.set_reader(tab.readable || url.starts_with("caliburn://reader/"));
             shell.set_fullscreen(tab.fullscreen || self.input.borrow().fullscreen);
             shell.set_status(tab.status.as_str().into());
             shell.set_has_logins(tab.view.as_ref().is_some_and(|v| self.logins.borrow().contains_key(&v.id)));

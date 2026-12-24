@@ -11,7 +11,7 @@ export struct TabRow {
     initial: string,
     icon: image,
     has-icon: bool,
-    // A Prism page: shows the Prism logo.
+    // A Caliburn page: shows the Caliburn logo.
     internal: bool,
     // The site's icon is on its way: shows a globe until it arrives.
     pending: bool,
@@ -120,7 +120,7 @@ export global Shell {
     in property <bool> compact;
 
     // ---------------- Window ----------------
-    // Prism draws the window's buttons and the window system's frame is off.
+    // Caliburn draws the window's buttons and the window system's frame is off.
     in property <bool> csd;
     // Follows the window; `app.slint` keeps it.
     in-out property <bool> maximized;
@@ -144,6 +144,8 @@ export global Shell {
     in property <bool> bookmarked;
     in property <int> zoom: 100;
     in property <bool> shield;
+    // The site is new to the user, so it runs without the just-in-time compiler.
+    in property <bool> strict;
     in property <int> blocked;
     in property <bool> has-logins;
     in property <bool> popup-blocked;

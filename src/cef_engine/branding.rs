@@ -1,4 +1,4 @@
-//! Prism's name and icon where Chromium speaks to the desktop itself, above all in web notifications.
+//! Caliburn's name and icon where Chromium speaks to the desktop itself, above all in web notifications.
 //!
 //! Chromium sends those over D-Bus on its own, with three things that say who is asking:
 //!
@@ -17,23 +17,23 @@ use std::sync::OnceLock;
 use cef::rc::Rc;
 use cef::*;
 
-const NAME: &str = "Prism";
-/// `assets/icons/prism.svg` as a still Lottie image, with the mark Chromium knows those by. A PNG
+const NAME: &str = "Caliburn";
+/// `assets/icons/caliburn.svg` as a still Lottie image, with the mark Chromium knows those by. A PNG
 /// would not do: Chromium asks [`Resources`] for the logo, but unless the answer is a Lottie image
 /// it goes on to read the picture from its own `resources.pak`.
-static LOGO: &str = concat!("LOTTIE", include_str!("../../assets/icons/prism-64x64.lottie.json"));
+static LOGO: &str = concat!("LOTTIE", include_str!("../../assets/icons/caliburn-64x64.lottie.json"));
 /// Chromium's `IDR_PRODUCT_LOGO_64`. `cef_pack_resources.h` leaves it out, so CEF cannot look it up
 /// by name and the number belongs to the pinned CEF version; a test below checks it.
 const LOGO_ID: c_int = 15150;
 
-/// Name Prism's desktop entry to Chromium, whatever the program that started Prism left there:
+/// Name Caliburn's desktop entry to Chromium, whatever the program that started Caliburn left there:
 /// Chromium-based ones pass their own on. Call while the process has only one thread.
 pub fn claim_desktop_entry() {
     // SAFETY: single-threaded, see above.
     unsafe { std::env::set_var("CHROME_DESKTOP", crate::system::desktop::DESKTOP_ID) };
 }
 
-/// Chromium's resources with Prism's name and logo. For the browser process.
+/// Chromium's resources with Caliburn's name and logo. For the browser process.
 pub fn resources() -> ResourceBundleHandler {
     let handler = Resources::new();
     // cef-rs cannot hand out data: its wrapper copies the bytes over the pointer meant to receive

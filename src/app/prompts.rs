@@ -1,4 +1,4 @@
-//! Questions to the user: from pages, from Chromium and from Prism itself.
+//! Questions to the user: from pages, from Chromium and from Caliburn itself.
 //!
 //! One is shown at a time. Questions of a page wait until its tab is in front,
 //! so a background tab can neither interrupt nor disguise itself.
@@ -179,34 +179,42 @@ impl App {
                     callback.cont(if answer.is_some() { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
                 });
             }
-            Question::Media { origin, camera, microphone, requested, callback } => {
+            Question::Media { origin, wanted, callback } => {
                 let host = services::host_of(&origin);
-                let mut lines = Vec::new();
-                if camera {
-                    lines.push("use your camera".to_string());
+                let lines: Vec<String> = [
+                    (wanted.camera(), "use your camera"),
+                    (wanted.microphone(), "use your microphone"),
+                    (wanted.screen(), "see everything on your screen, in every window"),
+                    (wanted.sound(), "hear every sound this computer plays"),
+                ]
+                .into_iter()
+                .filter(|(asked, _)| *asked)
+                .map(|(_, text)| text.to_string())
+                .collect();
+                if lines.is_empty() {
+                    return callback.cancel();
                 }
-                if microphone {
-                    lines.push("use your microphone".to_string());
-                }
+                let remember = wanted.can_be_remembered();
                 let spec = Spec {
                     title: format!("{host} wants to:"),
                     lines,
                     accept: "Allow".into(),
                     reject: "Block".into(),
-                    remember: true,
+                    danger: !remember,
+                    remember,
                     ..Default::default()
                 };
                 self.prompt(Some(view), spec, move |app, answer| {
                     let allowed = answer.is_some();
-                    if app.shell().get_prompt_remember() {
+                    if remember && app.shell().get_prompt_remember() {
                         let value = Some(if allowed { "allow" } else { "block" });
-                        for (wanted, key) in [(camera, sites::CAMERA), (microphone, sites::MICROPHONE)] {
+                        for (wanted, key) in [(wanted.camera(), sites::CAMERA), (wanted.microphone(), sites::MICROPHONE)] {
                             if wanted {
                                 app.services.sites.set(&host, key, value);
                             }
                         }
                     }
-                    if allowed { callback.cont(requested) } else { callback.cancel() }
+                    if allowed { callback.cont(wanted.0) } else { callback.cancel() }
                 });
             }
             Question::Login { host, realm, callback } => {
@@ -228,17 +236,19 @@ impl App {
     }
 
     /// A page wants another program to open a link. Only ever with the user's consent.
-    pub(super) fn ask_external(&self, url: &str) {
+    pub(super) fn ask_external(&self, view: ViewId, url: &str) {
         let scheme = url.split(':').next().unwrap_or_default().to_string();
+        let page = self.strip.borrow_mut().by_view(view).map(|t| services::host_of(&t.url)).unwrap_or_default();
         let spec = Spec {
             title: "Open another program?".into(),
-            message: format!("This page wants to open a “{scheme}” link:\n{}", url.chars().take(200).collect::<String>()),
+            message: format!("{} wants to open a “{scheme}” link:\n{}", if page.is_empty() { "This page" } else { &page }, url.chars().take(200).collect::<String>()),
             accept: "Open".into(),
             reject: "Cancel".into(),
             ..Default::default()
         };
-        let (view, url) = (self.active_view().map(|v| v.id), url.to_string());
-        self.prompt(view, spec, move |_, answer| {
+        let url = url.to_string();
+        // With the tab that asked, not with the one in front.
+        self.prompt(Some(view), spec, move |_, answer| {
             if answer.is_some() {
                 crate::system::open_external(&url);
             }

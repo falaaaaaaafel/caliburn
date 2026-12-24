@@ -1,4 +1,4 @@
-//! The segmented engine inside Prism: taking a download over from Chromium,
+//! The segmented engine inside Caliburn: taking a download over from Chromium,
 //! keeping the list and the database in step with the jobs, and checksums.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -170,7 +170,7 @@ impl Native {
         } else if state == DownloadState::InProgress
             && let Ok(meta) = segmented::load(&row.path)
         {
-            // Paused, possibly by closing Prism.
+            // Paused, possibly by closing Caliburn.
             row.state = "paused";
             (row.received, row.total) = (meta.received(), meta.total);
         }
@@ -285,7 +285,7 @@ impl Downloads {
                     changed();
                 }
                 Err(err) => {
-                    eprintln!("prism: the download is left to Chromium: {err:#}");
+                    eprintln!("caliburn: the download is left to Chromium: {err:#}");
                     self.chromium(offer, callback, chosen);
                 }
             }
@@ -359,13 +359,13 @@ impl Downloads {
             Outcome::Paused => db.update_download(record, received, total, DownloadState::InProgress),
             Outcome::Canceled => db.update_download(record, received, total, DownloadState::Canceled),
             Outcome::Failed(why) => {
-                eprintln!("prism: a download failed: {why}");
+                eprintln!("caliburn: a download failed: {why}");
                 lock(&self.native.errors).insert(record, why);
                 db.update_download(record, received, total, DownloadState::Failed)
             }
         };
         if let Err(err) = saved {
-            eprintln!("prism: the download list was not updated: {err:#}");
+            eprintln!("caliburn: the download list was not updated: {err:#}");
         }
     }
 
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(default_referer(page, "https://a.test/f.zip"), "https://a.test/x/y?q=1");
         assert_eq!(default_referer(page, "https://cdn.test/f.zip"), "https://a.test/");
         assert_eq!(default_referer(page, "http://a.test/f.zip"), "");
-        assert_eq!(default_referer("prism://newtab/", "https://a.test/f.zip"), "");
+        assert_eq!(default_referer("caliburn://newtab/", "https://a.test/f.zip"), "");
     }
 
     #[test]

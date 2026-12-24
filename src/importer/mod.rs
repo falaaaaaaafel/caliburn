@@ -133,7 +133,7 @@ fn source_id(path: &Path) -> String {
     Sha256::digest(path.as_os_str().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Read everything wanted from `source`. Slow; needs no access to Prism's own data.
+/// Read everything wanted from `source`. Slow; needs no access to Caliburn's own data.
 pub fn harvest(source: &Source, wanted: Wanted) -> Harvest {
     let mut harvest = match source.family {
         Family::Firefox => firefox::read(&source.path, wanted),
@@ -196,13 +196,13 @@ impl Drop for TempDir {
     }
 }
 
-const TEMP_PREFIX: &str = "prism-import-";
+const TEMP_PREFIX: &str = "caliburn-import-";
 /// A snapshot folder this old was left behind by a crash or a kill.
 const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Extra attempts when the database changes while it is being copied.
 const RETRIES: usize = 2;
 
-/// Remove `prism-import-*` folders in `tmp` that are older than `max_age`.
+/// Remove `caliburn-import-*` folders in `tmp` that are older than `max_age`.
 fn sweep_stale(tmp: &Path, max_age: Duration) {
     for entry in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
@@ -353,16 +353,16 @@ mod tests {
     fn stale_snapshot_folders_are_swept() {
         let tmp = tempfile::tempdir().unwrap();
         let make = |name: &str| std::fs::create_dir(tmp.path().join(name)).unwrap();
-        make("prism-import-old");
+        make("caliburn-import-old");
         make("unrelated");
-        std::fs::write(tmp.path().join("prism-import-file"), "").unwrap();
+        std::fs::write(tmp.path().join("caliburn-import-file"), "").unwrap();
         // Nothing is old enough yet.
         sweep_stale(tmp.path(), Duration::from_secs(600));
-        assert!(tmp.path().join("prism-import-old").exists());
+        assert!(tmp.path().join("caliburn-import-old").exists());
         std::thread::sleep(Duration::from_millis(20));
         sweep_stale(tmp.path(), Duration::from_millis(10));
-        assert!(!tmp.path().join("prism-import-old").exists());
-        assert!(tmp.path().join("unrelated").exists() && tmp.path().join("prism-import-file").exists());
+        assert!(!tmp.path().join("caliburn-import-old").exists());
+        assert!(tmp.path().join("unrelated").exists() && tmp.path().join("caliburn-import-file").exists());
     }
 
     #[test]

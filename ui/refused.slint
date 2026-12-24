@@ -1,0 +1,29 @@
+// Shown instead of the browser when Chromium's sandbox cannot run.
+import { Theme, FilledButton } from "theme.slint";
+
+export component SandboxRefused inherits Window {
+    in property <string> reason;
+    in property <string> fix;
+    callback quit();
+    title: "Caliburn";
+    preferred-width: 520px;
+    background: Theme.surface;
+    default-font-size: Theme.body-md;
+    VerticalLayout {
+        padding: 28px;
+        spacing: 16px;
+        Text { text: "Caliburn did not start"; font-size: Theme.title-lg; font-weight: 600; color: Theme.on-surface; }
+        Text { text: root.reason; wrap: word-wrap; color: Theme.on-surface-variant; }
+        Text { text: "To allow it:"; color: Theme.on-surface; }
+        Rectangle {
+            background: Theme.surface-container-high;
+            border-radius: Theme.shape-md;
+            HorizontalLayout {
+                padding: 12px;
+                // Selectable, so that the command can be copied.
+                TextInput { text: root.fix; read-only: true; wrap: word-wrap; font-family: Theme.mono; color: Theme.on-surface; }
+            }
+        }
+        HorizontalLayout { alignment: end; FilledButton { text: "Close"; clicked => { root.quit(); } } }
+    }
+}

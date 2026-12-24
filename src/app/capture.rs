@@ -22,7 +22,7 @@ const ARTICLES: usize = 20;
 
 static READER: Mutex<(u32, Vec<(u32, Value)>)> = Mutex::new((0, Vec::new()));
 
-/// The article behind `prism://reader/?id=…`.
+/// The article behind `caliburn://reader/?id=…`.
 pub fn article(id: u32) -> Option<Value> {
     READER.lock().ok()?.1.iter().find(|(n, _)| *n == id).map(|(_, a)| a.clone())
 }
@@ -298,13 +298,13 @@ impl App {
             Some(tab) => (tab.id, tab.url.clone()),
             None => return,
         };
-        if url.starts_with("prism://reader/") {
+        if url.starts_with("caliburn://reader/") {
             return self.command("back");
         }
         let Some(view) = self.active_view() else { return };
-        view.eval_isolated("globalThis.__prism ? globalThis.__prism.article() : null".into(), move |found| {
+        view.eval_isolated("globalThis.__caliburn ? globalThis.__caliburn.article() : null".into(), move |found| {
             on_ui_thread(move |app| match found.filter(Value::is_object) {
-                Some(article) => app.navigate(id, &format!("prism://reader/?id={}", remember_article(article))),
+                Some(article) => app.navigate(id, &format!("caliburn://reader/?id={}", remember_article(article))),
                 None => app.toast("This page has no article to read."),
             });
         });

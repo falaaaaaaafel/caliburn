@@ -2,7 +2,7 @@
 //! `@exclude-match` and the user's additions, compiled to a JS expression the
 //! injected script evaluates against `location.href` before doing anything.
 //! Without an explicit pattern only `http` and `https` pages match, so
-//! `about:`, `data:` and Prism's own pages are never touched.
+//! `about:`, `data:` and Caliburn's own pages are never touched.
 
 use serde::Serialize;
 

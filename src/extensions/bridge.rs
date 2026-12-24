@@ -1,4 +1,4 @@
-//! `prism-bridge://bridge/…`: what `shim.js` inside an extension asks for.
+//! `caliburn-bridge://bridge/…`: what `shim.js` inside an extension asks for.
 //!
 //! `origin` is the requesting origin as Chromium reports it to CEF, so a caller
 //! cannot choose it; only installed and enabled extensions are answered.
@@ -32,7 +32,7 @@ fn handle(id: &str, call: &str, body: &Value) -> Result<Value, String> {
         "create" => {
             let url = match body["url"].as_str() {
                 Some(url) => address(id, url)?,
-                None => "prism://newtab/".into(),
+                None => "caliburn://newtab/".into(),
             };
             let active = body["active"].as_bool().unwrap_or(true);
             let shown = url.clone();
@@ -91,7 +91,7 @@ fn address(id: &str, url: &str) -> Result<String, String> {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with(&own) || url == "about:blank" {
         Ok(url.to_string())
     } else if url.contains(':') {
-        Err(format!("Prism does not open {url} for extensions."))
+        Err(format!("Caliburn does not open {url} for extensions."))
     } else {
         Ok(format!("{own}{}", url.trim_start_matches('/')))
     }
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(address("x", "options.html").as_deref(), Ok("chrome-extension://x/options.html"));
         assert_eq!(address("x", "/a/b.html").as_deref(), Ok("chrome-extension://x/a/b.html"));
         assert!(address("x", "https://a.test/").is_ok());
-        for url in ["prism://settings/", "file:///etc/passwd", "javascript:alert(1)", "chrome-extension://y/z.html"] {
+        for url in ["caliburn://settings/", "file:///etc/passwd", "javascript:alert(1)", "chrome-extension://y/z.html"] {
             assert!(address("x", url).is_err(), "{url}");
         }
     }

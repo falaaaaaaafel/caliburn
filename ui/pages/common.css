@@ -124,7 +124,7 @@ dialog[open]::backdrop { transition:opacity var(--slow) var(--decelerate); }
 .check code { font-size:12px; color:var(--muted); overflow-wrap:anywhere; user-select:all; }
 .check input.hash { width:100%; font-family:monospace; }
 
-/* prism://passwords: the list on the left, one login on the right. */
+/* caliburn://passwords: the list on the left, one login on the right. */
 .passwords main { display:grid; grid-template:auto minmax(0,1fr) / minmax(280px,360px) minmax(0,1fr); gap:16px 24px; max-width:1200px; height:100vh; padding:24px; }
 .passwords .top { grid-column:1 / -1; margin:0; }
 .passwords .state { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
@@ -164,20 +164,20 @@ dialog[open]::backdrop { transition:opacity var(--slow) var(--decelerate); }
   .passwords .back { display:grid; }
 }
 
-/* prism://certerror: the warning in front of a site whose certificate Chromium refused. */
-.certerror main { max-width:600px; padding-top:min(12vh, 96px); }
-.certerror .mark { width:64px; height:64px; fill:var(--error); }
-.certerror h1 { margin:16px 0 8px; }
-.certerror .lead { color:var(--muted); font-size:16px; overflow-wrap:anywhere; }
-.certerror .why { margin-top:20px; padding:16px 20px; background:var(--card); border-radius:16px; }
-.certerror .actions { margin-top:28px; }
-.certerror details { margin-top:16px; }
-.certerror details > summary { display:inline-block; padding:8px 12px; margin-left:-12px; border-radius:18px; color:var(--primary); }
-.certerror details > summary:hover { background:color-mix(in srgb, var(--primary) 10%, transparent); }
-.certerror details[open] > summary { margin-bottom:8px; }
-.certerror .advanced { display:grid; gap:16px; }
+/* caliburn://certerror and caliburn://insecure: the warnings in front of a site. */
+:is(.certerror, .insecure) main { max-width:600px; padding-top:min(12vh, 96px); }
+:is(.certerror, .insecure) .mark { width:64px; height:64px; fill:var(--error); }
+:is(.certerror, .insecure) h1 { margin:16px 0 8px; }
+:is(.certerror, .insecure) .lead { color:var(--muted); font-size:16px; overflow-wrap:anywhere; }
+:is(.certerror, .insecure) .why { margin-top:20px; padding:16px 20px; background:var(--card); border-radius:16px; }
+:is(.certerror, .insecure) .actions { margin-top:28px; }
+:is(.certerror, .insecure) details { margin-top:16px; }
+:is(.certerror, .insecure) details > summary { display:inline-block; padding:8px 12px; margin-left:-12px; border-radius:18px; color:var(--primary); }
+:is(.certerror, .insecure) details > summary:hover { background:color-mix(in srgb, var(--primary) 10%, transparent); }
+:is(.certerror, .insecure) details[open] > summary { margin-bottom:8px; }
+:is(.certerror, .insecure) .advanced { display:grid; gap:16px; }
 .certerror dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0; padding:16px 20px; background:var(--card); border-radius:16px; }
 .certerror dt { color:var(--muted); }
 .certerror dd { margin:0; overflow-wrap:anywhere; }
 .certerror .mono { font:12px/1.5 ui-monospace,monospace; }
-.certerror .risk { color:var(--muted); }
+:is(.certerror, .insecure) .risk { color:var(--muted); }

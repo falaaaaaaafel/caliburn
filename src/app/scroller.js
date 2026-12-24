@@ -2,7 +2,7 @@
 // scrolling container is picked once ("begin"), moved ("scroll"), and put back
 // ("end"). Answers where it stands and which part of the window it covers.
 async (op, top) => {
-  const key = Symbol.for("prism.shot");
+  const key = Symbol.for("caliburn.shot");
   const doc = document;
   const root = doc.scrollingElement || doc.documentElement;
   const style = (el) => getComputedStyle(el).overflowY;

@@ -1,5 +1,5 @@
 //! CRX3 packages: signature check, unpacking, and the small changes an
-//! extension needs to work in Prism.
+//! extension needs to work in Caliburn.
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -17,10 +17,10 @@ use sha2::{Digest, Sha256};
 const MAX_UNPACKED: u64 = 1 << 30;
 const MAX_FILES: usize = 50_000;
 
-pub const SHIM: &str = "prism-shim.js";
+pub const SHIM: &str = "caliburn-shim.js";
 const SHIM_SOURCE: &str = include_str!("shim.js");
 /// How the shim's requests are named in a content security policy.
-const BRIDGE_SOURCE: &str = "prism-bridge:";
+const BRIDGE_SOURCE: &str = "caliburn-bridge:";
 
 pub struct Package<'a> {
     pub public_key: Vec<u8>,
@@ -30,6 +30,16 @@ pub struct Package<'a> {
 /// Chromium's id for a public key: 16 bytes of its SHA-256, as letters a–p.
 pub fn id_of(public_key: &[u8]) -> String {
     letters(&Sha256::digest(public_key)[..16])
+}
+
+/// The id Chromium will give a folder: from the key in its manifest, else from where it is.
+pub fn unpacked_id(dir: &Path) -> Result<String> {
+    let key = read_manifest(dir)?["key"].as_str().map(|k| STANDARD.decode(k.trim()));
+    Ok(match key {
+        Some(Ok(key)) => id_of(&key),
+        Some(Err(_)) => bail!("the key in the manifest is damaged"),
+        None => id_of(std::os::unix::ffi::OsStrExt::as_bytes(dir.canonicalize()?.as_os_str())),
+    })
 }
 
 fn letters(bytes: &[u8]) -> String {
@@ -182,8 +192,8 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
-/// Make the unpacked extension in `dir` ready for Prism: keep its id, and give
-/// its background script and pages Prism's tabs (see `shim.js`).
+/// Make the unpacked extension in `dir` ready for Caliburn: keep its id, and give
+/// its background script and pages Caliburn's tabs (see `shim.js`).
 pub fn adapt(dir: &Path, public_key: &[u8]) -> Result<()> {
     let mut manifest = read_manifest(dir)?;
     if manifest["manifest_version"].as_i64() != Some(3) {
@@ -204,7 +214,7 @@ pub fn adapt(dir: &Path, public_key: &[u8]) -> Result<()> {
         let original = Path::new(relative);
         let name = original.file_name().context("the background script has no name")?.to_string_lossy();
         // Next to the original, because it may load further files relative to itself.
-        let wrapper = original.with_file_name("prism-worker.js");
+        let wrapper = original.with_file_name("caliburn-worker.js");
         let module = manifest.pointer("/background/type").and_then(Value::as_str) == Some("module");
         let (shim, name) = (json!(format!("/{SHIM}")), json!(format!("./{name}")));
         let code = if module { format!("import {shim};\nimport {name};\n") } else { format!("importScripts({shim}, {name});\n") };
@@ -242,7 +252,7 @@ fn allow_bridge(manifest: &mut Value) -> bool {
 }
 
 /// Bring the changes [`adapt`] once made to an installed extension up to date,
-/// so that a newer Prism's shim reaches it. True if a file changed.
+/// so that a newer Caliburn's shim reaches it. True if a file changed.
 pub fn refresh(dir: &Path) -> Result<bool> {
     let path = dir.join(SHIM);
     let Ok(old) = std::fs::read_to_string(&path) else { return Ok(false) };
@@ -369,6 +379,16 @@ pub fn info(dir: &Path) -> Result<Info> {
     })
 }
 
+/// What `new` may do that `old` could not, in the manifest's own terms. An update that asks for any of
+/// it needs the user's consent again: the summary below can read the same for different sites.
+pub fn additions(old: &Info, new: &Info) -> Vec<String> {
+    let more = |old: &[String], new: &[String]| new.iter().filter(|p| !old.contains(p)).cloned().collect::<Vec<_>>();
+    let everywhere = old.hosts.iter().any(|h| h == "<all_urls>");
+    let mut out = more(&old.permissions, &new.permissions);
+    out.extend(more(&old.hosts, &new.hosts).into_iter().filter(|_| !everywhere));
+    out
+}
+
 /// The permissions in the words of an install prompt, most far-reaching first.
 pub fn describe(info: &Info) -> Vec<String> {
     let mut out = Vec::new();
@@ -388,12 +408,34 @@ pub fn describe(info: &Info) -> Vec<String> {
         ("bookmarks", "Read and change bookmarks"),
         ("downloads", "Manage your downloads"),
         ("clipboardRead", "Read the clipboard"),
+        ("clipboardWrite", "Change the clipboard"),
+        ("desktopCapture", "Record your screen"),
+        ("tabCapture", "Record the picture and sound of your tabs"),
+        ("pageCapture", "Save the pages you visit"),
+        ("topSites", "See the sites you visit most"),
+        ("sessions", "See your recently closed tabs"),
+        ("privacy", "Change privacy settings"),
+        ("contentSettings", "Change what sites may do"),
+        ("browsingData", "Delete browsing data"),
+        ("identity", "Sign you in with your account"),
+        ("webRequest", "See the requests that pages make"),
+        ("userScripts", "Run scripts of its choice on pages"),
         ("management", "Manage your extensions"),
         ("geolocation", "Know your location"),
         ("declarativeNetRequest", "Block content on any page"),
         ("notifications", "Show notifications"),
     ];
     out.extend(known.iter().filter(|(key, _)| info.permissions.iter().any(|p| p == key)).map(|(_, text)| text.to_string()));
+    // Ones that change nothing the user would want to know about.
+    let plain = [
+        "activeTab", "alarms", "contextMenus", "declarativeContent", "declarativeNetRequestFeedback", "declarativeNetRequestWithHostAccess", "favicon",
+        "fontSettings", "gcm", "idle", "offscreen", "power", "scripting", "sidePanel", "storage", "unlimitedStorage", "wakeups",
+    ];
+    // Never leave one out in silence because this list is older than the extension.
+    let rest: Vec<&str> = info.permissions.iter().map(String::as_str).filter(|p| !plain.contains(p) && !known.iter().any(|(key, _)| key == p)).collect();
+    if !rest.is_empty() {
+        out.push(format!("Use these Chromium functions: {}", rest.join(", ")));
+    }
     if out.is_empty() {
         out.push("No special permissions".into());
     }
@@ -452,6 +494,23 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn nothing_an_extension_asks_for_is_kept_from_the_user() {
+        let info = |permissions: &[&str], hosts: &[&str]| Info {
+            permissions: permissions.iter().map(|p| p.to_string()).collect(),
+            hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            ..Info::default()
+        };
+        assert_eq!(describe(&info(&["storage", "alarms"], &[])), ["No special permissions"]);
+        assert_eq!(describe(&info(&["somethingNew", "vpnProvider"], &[])), ["Use these Chromium functions: somethingNew, vpnProvider"]);
+        assert!(describe(&info(&["desktopCapture"], &[])).contains(&"Record your screen".to_string()));
+
+        let old = info(&["storage"], &["*://a.test/*", "*://b.test/*"]);
+        assert!(additions(&old, &old).is_empty());
+        assert_eq!(additions(&old, &info(&["storage", "tabs"], &["*://a.test/*", "*://bank.test/*"])), ["tabs", "*://bank.test/*"]);
+        assert!(additions(&info(&[], &["<all_urls>"]), &info(&[], &["*://bank.test/*"])).is_empty(), "it already had every site");
+    }
+
+    #[test]
     fn packages_are_verified_unpacked_and_adapted() {
         let manifest = r#"{ // a comment
             "manifest_version": 3, "name": "__MSG_appName__", "version": "1.2", "default_locale": "en",
@@ -476,11 +535,11 @@ pub(super) mod tests {
         assert!(!target.join("_metadata").exists());
         let changed = read_manifest(&target).unwrap();
         assert_eq!(id_of(&STANDARD.decode(changed["key"].as_str().unwrap()).unwrap()), id);
-        assert_eq!(changed["background"]["service_worker"], "bg/prism-worker.js");
-        assert_eq!(std::fs::read_to_string(target.join("bg/prism-worker.js")).unwrap(), "import \"/prism-shim.js\";\nimport \"./main.js\";\n");
-        assert!(changed["content_security_policy"]["extension_pages"].as_str().unwrap().contains("connect-src prism-bridge: https://api.test"));
+        assert_eq!(changed["background"]["service_worker"], "bg/caliburn-worker.js");
+        assert_eq!(std::fs::read_to_string(target.join("bg/caliburn-worker.js")).unwrap(), "import \"/caliburn-shim.js\";\nimport \"./main.js\";\n");
+        assert!(changed["content_security_policy"]["extension_pages"].as_str().unwrap().contains("connect-src caliburn-bridge: https://api.test"));
         let popup = std::fs::read_to_string(target.join("popup.html")).unwrap();
-        assert!(popup.starts_with("<!doctype html><html><script src=\"/prism-shim.js\"></script><header>"), "{popup}");
+        assert!(popup.starts_with("<!doctype html><html><script src=\"/caliburn-shim.js\"></script><header>"), "{popup}");
         let info = info(&target).unwrap();
         assert_eq!((info.name.as_str(), info.version.as_str(), info.popup.as_deref()), ("My App", "1.2", Some("popup.html")));
         assert!(info.icon.unwrap().ends_with("i128.png"));
@@ -493,26 +552,26 @@ pub(super) mod tests {
             let changed = allow_bridge(&mut manifest);
             (changed, manifest["content_security_policy"]["extension_pages"].as_str().unwrap().to_string())
         };
-        assert_eq!(patched("connect-src *").1, "connect-src prism-bridge: *");
-        assert_eq!(patched("default-src 'none'; script-src 'self';").1, "default-src 'none'; script-src 'self'; connect-src prism-bridge:");
-        assert_eq!(patched("default-src 'self'").1, "default-src 'self'; connect-src 'self' prism-bridge:");
+        assert_eq!(patched("connect-src *").1, "connect-src caliburn-bridge: *");
+        assert_eq!(patched("default-src 'none'; script-src 'self';").1, "default-src 'none'; script-src 'self'; connect-src caliburn-bridge:");
+        assert_eq!(patched("default-src 'self'").1, "default-src 'self'; connect-src 'self' caliburn-bridge:");
         assert!(!patched("script-src 'self'").0, "nothing restricts requests");
-        assert!(!patched("connect-src prism-bridge: *").0, "already done");
+        assert!(!patched("connect-src caliburn-bridge: *").0, "already done");
     }
 
     #[test]
     fn an_installed_extension_gets_the_newer_shim() {
         let dir = tempfile::tempdir().unwrap();
-        let manifest = r#"{"content_security_policy":{"extension_pages":"connect-src prism: *"}}"#;
+        let manifest = r#"{"content_security_policy":{"extension_pages":"connect-src caliburn: *"}}"#;
         std::fs::write(dir.path().join("manifest.json"), manifest).unwrap();
         assert!(!refresh(dir.path()).unwrap());
-        assert!(!dir.path().join(SHIM).exists(), "a folder Prism did not adapt is left alone");
+        assert!(!dir.path().join(SHIM).exists(), "a folder Caliburn did not adapt is left alone");
         std::fs::write(dir.path().join(SHIM), "old").unwrap();
         assert!(refresh(dir.path()).unwrap());
         assert!(!refresh(dir.path()).unwrap(), "nothing left to change");
         assert_eq!(std::fs::read_to_string(dir.path().join(SHIM)).unwrap(), shim());
         let csp = read_manifest(dir.path()).unwrap()["content_security_policy"]["extension_pages"].clone();
-        assert_eq!(csp, "connect-src prism-bridge: prism: *");
+        assert_eq!(csp, "connect-src caliburn-bridge: caliburn: *");
     }
 
     #[test]

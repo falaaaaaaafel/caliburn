@@ -1,4 +1,4 @@
-//! The cookies Chromium would send to an address, for transfers Prism makes itself.
+//! The cookies Chromium would send to an address, for transfers Caliburn makes itself.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

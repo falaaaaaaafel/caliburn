@@ -1,5 +1,5 @@
 //! Profiles: separate people or purposes, each with its own folder under
-//! `~/.local/share/prism/profiles/<id>/` (database, Chromium data,
+//! `~/.local/share/caliburn/profiles/<id>/` (database, Chromium data,
 //! userscripts, extensions, filter cache).
 //!
 //! A profile window is its own process started with `--profile <id>`, so
@@ -42,7 +42,7 @@ pub struct Profiles {
 }
 
 pub fn data_root() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".local/share")).join("prism")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".local/share")).join("caliburn")
 }
 
 /// Write via a temporary file and `rename(2)`.
@@ -183,20 +183,20 @@ fn pick(value: &str, allowed: &[&str]) -> String {
 
 /// Open a profile in a window of its own.
 pub fn launch(id: &str) -> Result<()> {
-    let exe = crate::system::updater::current_exe_path().context("cannot find the Prism executable")?;
+    let exe = crate::system::updater::current_exe_path().context("cannot find the Caliburn executable")?;
     std::process::Command::new(exe)
         .arg(format!("--profile={id}"))
         .stdin(std::process::Stdio::null())
         .spawn()
-        .context("cannot start another Prism")?;
+        .context("cannot start another Caliburn")?;
     Ok(())
 }
 
-/// Copy data of Prism versions without profiles into the default profile.
+/// Copy data of Caliburn versions without profiles into the default profile.
 /// The old files stay where they are.
 pub fn adopt_legacy_data(data: &Path, profile: &Path) -> Result<()> {
-    let target = profile.join("prism.db");
-    let old = data.join("prism.db");
+    let target = profile.join("caliburn.db");
+    let old = data.join("caliburn.db");
     crate::storage::db::make_private(&old);
     if target.exists() || !old.exists() {
         return Ok(());
@@ -252,12 +252,12 @@ mod tests {
     fn what_an_older_version_left_is_made_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let (old, profile) = (dir.path().join("prism.db"), dir.path().join("default"));
+        let (old, profile) = (dir.path().join("caliburn.db"), dir.path().join("default"));
         drop(crate::storage::db::Database::open(&old).unwrap());
         for already_adopted in [false, true] {
             std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
             adopt_legacy_data(dir.path(), &profile).unwrap();
-            for file in [&old, &profile.join("prism.db")] {
+            for file in [&old, &profile.join("caliburn.db")] {
                 assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600, "{} {already_adopted}", file.display());
             }
         }

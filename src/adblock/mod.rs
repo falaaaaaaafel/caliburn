@@ -30,8 +30,22 @@ pub struct List {
     cookies: bool,
     /// uBlock Origin's own lists may use its trusted scriptlets.
     trusted: bool,
-    /// On by default only for this language.
-    language: Option<&'static str>,
+    /// On by default only for people there.
+    region: Option<Region>,
+}
+
+/// Many people have their computer in English, so the clock counts as well as the language.
+struct Region {
+    language: &'static str,
+    zones: &'static [&'static str],
+}
+
+const INDONESIA: Region = Region { language: "id", zones: &["Asia/Jakarta", "Asia/Pontianak", "Asia/Makassar", "Asia/Jayapura"] };
+
+impl Region {
+    fn is_here(&self) -> bool {
+        system_language().starts_with(self.language) || crate::system::time_zone().is_some_and(|zone| self.zones.contains(&zone.as_str()))
+    }
 }
 
 macro_rules! snapshot {
@@ -42,21 +56,22 @@ macro_rules! snapshot {
 
 pub const LISTS: [List; 7] = [
     List { id: "easylist", title: "EasyList (ads)", url: "https://easylist.to/easylist/easylist.txt",
-           snapshot: snapshot!("easylist.txt"), cookies: false, trusted: false, language: None },
+           snapshot: snapshot!("easylist.txt"), cookies: false, trusted: false, region: None },
     List { id: "easyprivacy", title: "EasyPrivacy (trackers)", url: "https://easylist.to/easylist/easyprivacy.txt",
-           snapshot: snapshot!("easyprivacy.txt"), cookies: false, trusted: false, language: None },
+           snapshot: snapshot!("easyprivacy.txt"), cookies: false, trusted: false, region: None },
     List { id: "ubo", title: "uBlock filters", url: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
-           snapshot: snapshot!("ubo.txt"), cookies: false, trusted: true, language: None },
+           snapshot: snapshot!("ubo.txt"), cookies: false, trusted: true, region: None },
     List { id: "ubo-quick", title: "uBlock quick fixes", url: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt",
-           snapshot: snapshot!("ubo-quick.txt"), cookies: false, trusted: true, language: None },
+           snapshot: snapshot!("ubo-quick.txt"), cookies: false, trusted: true, region: None },
     List { id: "cookies", title: "EasyList Cookie List", url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
-           snapshot: snapshot!("cookies.txt"), cookies: true, trusted: false, language: None },
+           snapshot: snapshot!("cookies.txt"), cookies: true, trusted: false, region: None },
     List { id: "ubo-cookies", title: "uBlock cookie notices", url: "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt",
-           snapshot: snapshot!("ubo-cookies.txt"), cookies: true, trusted: true, language: None },
-    List { id: "turkish", title: "AdGuard Turkish", url: "https://filters.adtidy.org/extension/ublock/filters/13.txt",
-           snapshot: snapshot!("turkish.txt"), cookies: false, trusted: false, language: Some("tr") },
+           snapshot: snapshot!("ubo-cookies.txt"), cookies: true, trusted: true, region: None },
+    List { id: "indonesian", title: "ABPindo (Indonesian ads)", url: "https://raw.githubusercontent.com/ABPindo/indonesianadblockrules/master/subscriptions/abpindo.txt",
+           snapshot: snapshot!("indonesian.txt"), cookies: false, trusted: false, region: Some(INDONESIA) },
 ];
-const RESOURCES_URL: &str = "https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json";
+/// The scriptlets that filters name. They are code that runs inside pages, so they only ever come with
+/// Caliburn itself: whoever controlled a download of them would control every site the user opens.
 const RESOURCES: &[u8] = snapshot!("resources.json");
 const UPDATE_EVERY: u64 = 24 * 3600;
 const MAX_LIST: usize = 24 << 20;
@@ -66,7 +81,7 @@ impl List {
         if self.cookies {
             return privacy.reject_cookie_banners;
         }
-        privacy.lists.get(self.id).copied().unwrap_or_else(|| self.language.is_none_or(|l| system_language().starts_with(l)))
+        privacy.lists.get(self.id).copied().unwrap_or_else(|| self.region.as_ref().is_none_or(Region::is_here))
     }
 }
 
@@ -156,7 +171,7 @@ impl Adblock {
             crate::profiles::write_atomic(&cache, &engine.serialize())?;
             crate::profiles::write_atomic(&self.dir.join("engine.tag"), tag.as_bytes())?;
         }
-        let resources: Vec<Resource> = serde_json::from_slice(&self.list_text("resources.json", RESOURCES)?)?;
+        let resources: Vec<Resource> = serde_json::from_slice(&gunzip(RESOURCES)?)?;
         engine.use_resources(resources);
         if let Ok(mut slot) = self.engine.write() {
             *slot = Some(Arc::new(engine));
@@ -168,7 +183,7 @@ impl Adblock {
     pub async fn update(&self, force: bool) -> Result<bool> {
         std::fs::create_dir_all(&self.dir)?;
         let client = crate::system::plain_client(std::time::Duration::from_secs(60))?;
-        let sources = LISTS.iter().map(|l| (l.id, l.url)).chain([("resources.json", RESOURCES_URL)]);
+        let sources = LISTS.iter().map(|l| (l.id, l.url));
         let mut changed = false;
         for (id, url) in sources {
             let path = self.dir.join(id);
@@ -181,7 +196,7 @@ impl Adblock {
                     crate::profiles::write_atomic(&path, &text)?;
                 }
                 // Offline or a server problem: the copy we have keeps working.
-                Err(err) => eprintln!("prism: {id} was not updated: {err:#}"),
+                Err(err) => eprintln!("caliburn: {id} was not updated: {err:#}"),
             }
         }
         Ok(changed)

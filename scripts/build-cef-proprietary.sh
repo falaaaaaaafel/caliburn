@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the CEF that Prism pins, with H.264 and AAC, and pack it as a minimal distribution.
+# Build the CEF that Caliburn pins, with H.264 and AAC, and pack it as a minimal distribution.
 #
 #   scripts/build-cef-proprietary.sh            # build (hours; rerun to resume)
 #   scripts/build-cef-proprietary.sh --check    # only the checks, changes nothing

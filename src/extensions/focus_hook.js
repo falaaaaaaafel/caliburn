@@ -1,4 +1,4 @@
-// Runs in the page's own world: Chromium does not tell Prism when a page calls
+// Runs in the page's own world: Chromium does not tell Caliburn when a page calls
 // window.focus(), as pages do when one of their notifications is clicked.
 (() => {
   const original = window.focus;

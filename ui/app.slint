@@ -1,4 +1,4 @@
-// Prism's window: chrome on top, pages below, everything else above them.
+// Caliburn's window: chrome on top, pages below, everything else above them.
 
 import { Palette } from "std-widgets.slint";
 import { Theme, Icons, Motion } from "theme.slint";
@@ -10,13 +10,14 @@ import { AppHeader } from "appheader.slint";
 import { WindowChrome } from "windowcontrols.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
+import { SandboxRefused } from "refused.slint";
 
-export { Theme, Icons, Shell, TabDrag, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit }
+export { SandboxRefused, Theme, Icons, Shell, TabDrag, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit }
 
 export component AppWindow inherits Window {
-    in property <string> window-title: "Prism";
+    in property <string> window-title: "Caliburn";
     title: window-title;
-    in property <image> window-icon: @image-url("../assets/icons/prism-512x512.png");
+    in property <image> window-icon: @image-url("../assets/icons/caliburn-512x512.png");
     icon: window-icon;
     preferred-width: 1280px;
     preferred-height: 820px;
@@ -24,7 +25,7 @@ export component AppWindow inherits Window {
     min-height: 420px;
     background: Theme.surface-container;
     default-font-size: Theme.body-md;
-    // Prism draws the buttons and the window system the frame, or the other way round.
+    // Caliburn draws the buttons and the window system the frame, or the other way round.
     no-frame: Shell.csd;
     // Without a frame the edge of the window is the handle for resizing.
     resize-border-width: Shell.csd && !Shell.maximized && !Shell.fullscreen ? 5px : 0px;

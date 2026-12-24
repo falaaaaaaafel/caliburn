@@ -179,11 +179,11 @@ mod tests {
         let Some(client) = crate::media::test_session_bus().await else { return };
         let media: &'static crate::media::Media = Box::leak(Box::default());
         tokio::spawn(async move {
-            if let Err(err) = media.serve_as(&format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id())).await {
+            if let Err(err) = media.serve_as(&format!("org.mpris.MediaPlayer2.caliburn.instance{}.content", std::process::id())).await {
                 eprintln!("mpris test server stopped: {err}");
             }
         });
-        let name = format!("org.mpris.MediaPlayer2.prism.instance{}.content", std::process::id());
+        let name = format!("org.mpris.MediaPlayer2.caliburn.instance{}.content", std::process::id());
         let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
         let bus_name: zbus::names::BusName = name.as_str().try_into().unwrap();
         for _ in 0..50 {

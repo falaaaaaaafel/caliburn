@@ -1,5 +1,5 @@
-//! Looks for a newer Prism release. Installing it is left to whatever
-//! installed this one: Prism ships with the Chromium runtime, so an update is
+//! Looks for a newer Caliburn release. Installing it is left to whatever
+//! installed this one: Caliburn ships with the Chromium runtime, so an update is
 //! a package of files, not a single binary that could replace itself.
 
 use std::path::PathBuf;
@@ -9,17 +9,13 @@ use anyhow::{Context, Result, bail};
 use semver::Version;
 use serde::Deserialize;
 
-const LATEST_RELEASE_API: &str = "https://api.github.com/repos/egehansimarikk/prism/releases/latest";
-pub const RELEASES_PAGE: &str = "https://github.com/egehansimarikk/prism/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/falaaaaaaafel/caliburn/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/falaaaaaaafel/caliburn/releases/latest";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The executable path, without the " (deleted)" the kernel appends after a
 /// package upgrade replaced the running binary.
 pub fn current_exe_path() -> Option<PathBuf> {
-    // From a downloaded Chromium runtime Prism runs as a copy; launchers must name the real one.
-    if let Some(real) = crate::cef_engine::runtime::real_exe() {
-        return Some(real);
-    }
     let exe = std::env::current_exe().ok()?;
     let text = exe.to_string_lossy();
     Some(match text.strip_suffix(" (deleted)") {

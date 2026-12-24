@@ -2,7 +2,7 @@
 //!
 //! Chromium can only share its frames as GPU buffers when it runs on X11, so
 //! it reads and writes the X11 clipboard. The compositor only copies between
-//! the two while an X11 window has the focus, and Prism's window is a Wayland
+//! the two while an X11 window has the focus, and Caliburn's window is a Wayland
 //! one. This bridge does it instead: [`before_paste`] hands the Wayland
 //! clipboard to X11, and a watcher copies whatever a page puts on the X11
 //! clipboard back to Wayland. In a pure X11 session there is nothing to do.
@@ -41,7 +41,7 @@ struct Bridge {
     x: RustConnection,
     window: Window,
     atoms: Atoms,
-    /// What Prism currently offers on the X11 clipboard.
+    /// What Caliburn currently offers on the X11 clipboard.
     offered: Mutex<Arc<Contents>>,
 }
 
@@ -67,7 +67,7 @@ fn connect() -> Result<Bridge> {
         clipboard: atom("CLIPBOARD")?,
         targets: atom("TARGETS")?,
         utf8: atom("UTF8_STRING")?,
-        property: atom("PRISM_CLIPBOARD")?,
+        property: atom("CALIBURN_CLIPBOARD")?,
         incr: atom("INCR")?,
         types: TYPES.iter().map(|t| Ok((t.to_string(), atom(t)?))).collect::<Result<_>>()?,
     };
@@ -85,18 +85,18 @@ pub fn start() {
     let bridge = match connect() {
         Ok(bridge) => Arc::new(bridge),
         Err(err) => {
-            eprintln!("prism: copy and paste between pages and other programs may not work: {err:#}");
+            eprintln!("caliburn: copy and paste between pages and other programs may not work: {err:#}");
             return;
         }
     };
     let _ = BRIDGE.set(bridge.clone());
-    let spawned = std::thread::Builder::new().name("prism-clipboard".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("caliburn-clipboard".into()).spawn(move || {
         if let Err(err) = bridge.run() {
-            eprintln!("prism: the clipboard bridge stopped: {err:#}");
+            eprintln!("caliburn: the clipboard bridge stopped: {err:#}");
         }
     });
     if let Err(err) = spawned {
-        eprintln!("prism: the clipboard bridge did not start: {err}");
+        eprintln!("caliburn: the clipboard bridge did not start: {err}");
     }
 }
 
@@ -117,7 +117,7 @@ pub fn before_paste() {
         Ok(())
     };
     if let Err(err) = own() {
-        eprintln!("prism: the clipboard could not be handed to the page: {err:#}");
+        eprintln!("caliburn: the clipboard could not be handed to the page: {err:#}");
     }
 }
 
@@ -170,7 +170,7 @@ fn offer(contents: Contents) {
                     bridge
                 }
                 Err(err) => {
-                    eprintln!("prism: nothing was copied: {err:#}");
+                    eprintln!("caliburn: nothing was copied: {err:#}");
                     return;
                 }
             },
@@ -190,7 +190,7 @@ pub const SECRET_TIME: Duration = Duration::from_secs(45);
 static SECRET: Mutex<Option<(u64, Zeroizing<String>)>> = Mutex::new(None);
 
 /// Copy a password, and take it off the clipboard again after [`SECRET_TIME`]
-/// or when Prism closes, unless something else was copied since. Best effort: a
+/// or when Caliburn closes, unless something else was copied since. Best effort: a
 /// clipboard manager that ignores [`SECRET_HINT`] may keep it.
 pub fn copy_secret(secret: &str) {
     static COPIES: AtomicU64 = AtomicU64::new(0);
@@ -209,7 +209,7 @@ fn lock_secret() -> std::sync::MutexGuard<'static, Option<(u64, Zeroizing<String
 }
 
 /// Clear the clipboard if it still holds the copied password. With `copy`, only
-/// if that is still the latest one. Blocking; also called when Prism closes.
+/// if that is still the latest one. Blocking; also called when Caliburn closes.
 pub fn clear_secret(copy: Option<u64>) {
     let secret = lock_secret().take_if(|(latest, _)| copy.is_none_or(|c| c == *latest));
     let Some((_, secret)) = secret else { return };
@@ -222,13 +222,13 @@ pub fn clear_secret(copy: Option<u64>) {
         && still_holds(&wayland_contents(), &secret)
         && let Err(err) = copy::clear(copy::ClipboardType::Regular, copy::Seat::All)
     {
-        eprintln!("prism: the copied password is still on the clipboard: {err}");
+        eprintln!("caliburn: the copied password is still on the clipboard: {err}");
     }
     // The X11 side: all of an X11 session, or what was handed over for a paste.
     if let Some(bridge) = BRIDGE.get()
         && let Err(err) = bridge.withdraw(&secret)
     {
-        eprintln!("prism: the copied password is still on the X11 clipboard: {err:#}");
+        eprintln!("caliburn: the copied password is still on the X11 clipboard: {err:#}");
     }
 }
 
@@ -280,7 +280,7 @@ fn give_to_wayland(contents: &Contents) {
     let mut options = copy::Options::new();
     options.omit_additional_text_mime_types(true);
     if let Err(err) = options.copy_multi(sources) {
-        eprintln!("prism: the copied text did not reach other programs: {err}");
+        eprintln!("caliburn: the copied text did not reach other programs: {err}");
     }
 }
 
@@ -309,7 +309,7 @@ impl Bridge {
                     match self.read_x11() {
                         Ok(contents) if just_given(&contents) => {}
                         Ok(contents) => give_to_wayland(&contents),
-                        Err(err) => eprintln!("prism: the copied text did not reach other programs: {err:#}"),
+                        Err(err) => eprintln!("caliburn: the copied text did not reach other programs: {err:#}"),
                     }
                 }
                 // Chromium pastes what we offer.
@@ -452,7 +452,7 @@ mod tests {
         let offer = wayland_offer(&contents);
         assert_eq!(kinds(&offer), [TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT", SECRET_HINT]);
         assert_eq!(offer.last().unwrap().1, b"secret");
-        // Read back over X11 it is still recognised as Prism's own copy.
+        // Read back over X11 it is still recognised as Caliburn's own copy.
         assert!(TYPES.contains(&SECRET_HINT));
     }
 

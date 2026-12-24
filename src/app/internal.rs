@@ -1,4 +1,4 @@
-//! The files behind `prism://newtab, settings, history, …`.
+//! The files behind `caliburn://newtab, settings, history, …`.
 
 use serde_json::json;
 
@@ -6,23 +6,24 @@ use super::{capture, newtab};
 use crate::cef_engine::pages::{self, Response};
 use crate::services;
 
-const PAGES: [(&str, &str, &str); 9] = [
+const PAGES: [(&str, &str, &str); 10] = [
     ("settings", "Settings", include_str!("../../ui/pages/settings.js")),
     ("history", "History", include_str!("../../ui/pages/history.js")),
     ("bookmarks", "Bookmarks", include_str!("../../ui/pages/bookmarks.js")),
     ("passwords", "Passwords", include_str!("../../ui/pages/passwords.js")),
     ("downloads", "Downloads", include_str!("../../ui/pages/downloads.js")),
     ("extensions", "Extensions", include_str!("../../ui/pages/extensions.js")),
-    ("welcome", "Welcome to Prism", include_str!("../../ui/pages/welcome.js")),
+    ("welcome", "Welcome to Caliburn", include_str!("../../ui/pages/welcome.js")),
     ("reader", "Reader", include_str!("../../ui/pages/reader.js")),
     ("certerror", "Your connection is not private", include_str!("../../ui/pages/certerror.js")),
+    ("insecure", "No secure connection", include_str!("../../ui/pages/insecure.js")),
 ];
 const COMMON_CSS: &str = include_str!("../../ui/pages/common.css");
 const COMMON_JS: &str = include_str!("../../ui/pages/common.js");
 const IMPORT_JS: &str = include_str!("../../ui/pages/import.js");
 const NEWTAB_HTML: &str = include_str!("../../ui/pages/newtab.html");
 const NEWTAB_JS: &str = include_str!("../../ui/pages/newtab.js");
-const LOGO: &str = include_str!("../../assets/icons/prism.svg");
+const LOGO: &str = include_str!("../../assets/icons/caliburn.svg");
 
 const HTML: &str = "text/html";
 const JS: &str = "text/javascript";
@@ -30,7 +31,7 @@ const JS: &str = "text/javascript";
 fn shell(name: &str, title: &str, token: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\
-         <meta name=\"color-scheme\" content=\"dark light\"><meta name=\"prism-token\" content=\"{token}\">\
+         <meta name=\"color-scheme\" content=\"dark light\"><meta name=\"caliburn-token\" content=\"{token}\">\
          <link rel=\"stylesheet\" href=\"/common.css\"><link rel=\"stylesheet\" href=\"/accent.css\"></head>\
          <body class=\"{name}\"><div id=\"app\"></div><script type=\"module\" src=\"/page.js\"></script></body></html>"
     )
@@ -59,7 +60,7 @@ fn accent_css() -> String {
 }
 
 pub fn page(host: &str, path: &str, url: &str) -> Response {
-    let token = services::get().token.as_str();
+    let token = &pages::token_for(&services::get().secret, host);
     if path == "icon" {
         return newtab::icon_response(&pages::query(url, "host").unwrap_or_default());
     }
@@ -92,8 +93,8 @@ pub fn page(host: &str, path: &str, url: &str) -> Response {
 
 fn missing() -> Response {
     let known: String = std::iter::once("newtab")
-        .chain(PAGES.iter().map(|(name, ..)| *name).filter(|n| !["reader", "certerror"].contains(n)))
-        .map(|name| format!("<li><a href=\"prism://{name}/\">prism://{name}</a></li>"))
+        .chain(PAGES.iter().map(|(name, ..)| *name).filter(|n| !["reader", "certerror", "insecure"].contains(n)))
+        .map(|name| format!("<li><a href=\"caliburn://{name}/\">caliburn://{name}</a></li>"))
         .collect();
     let mut response = Response::new(HTML, format!("<!DOCTYPE html><meta charset=\"utf-8\"><title>Not found</title><body style=\"font:16px sans-serif;margin:3em\"><h1>There is no such page</h1><ul>{known}</ul>"));
     response.status = 404;

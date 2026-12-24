@@ -78,7 +78,7 @@ impl App {
         let i = self.ui.global::<Icons>();
         let mut m = Rows(Vec::new());
         if let Some(version) = self.update.borrow().as_deref() {
-            m.add("update", format!("Prism {version} is available"), i.get_download(), "");
+            m.add("update", format!("Caliburn {version} is available"), i.get_download(), "");
             m.line();
         }
         let split = self.strip.borrow().panes().len() > 1;

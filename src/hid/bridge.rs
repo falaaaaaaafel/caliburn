@@ -108,7 +108,7 @@ impl Caller {
     pub fn chosen(&self, interfaces: &[Interface]) {
         for i in interfaces {
             if let Err(err) = db().grant_hid(&self.site, i.vendor_id, i.product_id, &i.name) {
-                eprintln!("prism: the device permission was not saved: {err:#}");
+                eprintln!("caliburn: the device permission was not saved: {err:#}");
             }
         }
         self.resolve(json!({ "devices": interfaces.iter().map(info).collect::<Vec<_>>() }));
@@ -244,7 +244,7 @@ fn handle(caller: Caller, request: Request) {
                         changed(view);
                     }
                     Err(err) => {
-                        eprintln!("prism: /dev/{} cannot be opened: {err}", interface.node);
+                        eprintln!("caliburn: /dev/{} cannot be opened: {err}", interface.node);
                         caller.reject("NotAllowedError", "Failed to open the device.");
                     }
                 },
@@ -260,7 +260,7 @@ fn handle(caller: Caller, request: Request) {
                 if let Some(i) = permitted(&caller, &key)
                     && let Err(err) = db().revoke_hid(&caller.site, i.vendor_id, i.product_id)
                 {
-                    eprintln!("prism: the device permission was not removed: {err:#}");
+                    eprintln!("caliburn: the device permission was not removed: {err:#}");
                 }
                 handles().remove(&(caller.view.id, caller.origin.context, key));
                 caller.resolve(Value::Null);
@@ -315,7 +315,7 @@ fn open(caller: &Caller, interface: &Interface) -> std::io::Result<Handle> {
     let (commands, queue) = mpsc::channel();
     let descriptor = Arc::new(interface.descriptor.clone());
     let device = Device { file, woken, queue, descriptor: descriptor.clone(), key: interface.key.clone(), owner: caller.clone() };
-    std::thread::Builder::new().name("prism-hid".into()).spawn(move || device.run())?;
+    std::thread::Builder::new().name("caliburn-hid".into()).spawn(move || device.run())?;
     Ok(Handle { commands, wake, name: interface.name.clone(), descriptor })
 }
 

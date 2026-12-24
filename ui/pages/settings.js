@@ -13,7 +13,7 @@ const card = (...rows) => h("div", { class: "card" }, rows);
 const choose = (label, options, value, onchange) => h("select", { "aria-label": label, onchange: (e) => attempt(() => onchange(e.target.value)) },
   options.map(([id, text]) => h("option", { value: id, selected: String(id) === String(value) }, text)));
 const flag = (group, key, title, sub, ...redraw) => row(title, sub, toggle(title, data.config[group][key], (on) => change({ [group]: { [key]: on } }, ...redraw)));
-const reloadNote = "Takes effect the next time Prism starts.";
+const reloadNote = "Takes effect the next time Caliburn starts.";
 const number = (value, min, max, label, onchange) => h("input", { type: "number", min, max, value, "aria-label": label, onchange: (e) => {
   const n = Math.min(max, Math.max(min, Math.round(Number(e.target.value)) || min));
   e.target.value = n;
@@ -42,12 +42,12 @@ function general() {
     row("Search engine", engine < 0 ? g.search_engine_name : null, choose("Search engine", [...data.engines.map((e, i) => [i, e.name]), [custom, "Other…"]], engine < 0 ? custom : engine, (i) =>
       (Number(i) === custom ? askEngine() : change({ general: { search_engine_name: data.engines[i].name, search_engine_url: data.engines[i].url } }, "general")))),
     flag("general", "close_window_with_last_tab", "Close window when closing the last tab", "When off, closing the last tab opens a New Tab page instead."),
-    flag("general", "restore_session_on_startup", "Restore previous session on startup", "Reopen tabs and windows from your last session when Prism starts.", "general"),
-    !g.restore_session_on_startup && row("When Prism starts", null, choose("When Prism starts", [["new_tab", "Open the New Tab page"], ["custom", "Open the home page"]], g.startup_mode === "custom" ? "custom" : "new_tab", (v) => change({ general: { startup_mode: v } }, "general"))),
+    flag("general", "restore_session_on_startup", "Restore previous session on startup", "Reopen tabs and windows from your last session when Caliburn starts.", "general"),
+    !g.restore_session_on_startup && row("When Caliburn starts", null, choose("When Caliburn starts", [["new_tab", "Open the New Tab page"], ["custom", "Open the home page"]], g.startup_mode === "custom" ? "custom" : "new_tab", (v) => change({ general: { startup_mode: v } }, "general"))),
     row("Home page", "Empty means the New Tab page.", home),
     flag("general", "show_home_button", "Home button", "Show it in the toolbar."),
     flag("general", "show_bookmarks_bar", "Bookmarks bar", "Ctrl+Shift+B shows and hides it."),
-    row("Default browser", data.default ? "Links from other apps open in Prism." : "Another browser opens links from other apps.", !data.default && button("Make default", async () => { data = await api("settings/default-browser"); await drawSection("general"); }))),
+    row("Default browser", data.default ? "Links from other apps open in Caliburn." : "Another browser opens links from other apps.", !data.default && button("Make default", async () => { data = await api("settings/default-browser"); await drawSection("general"); }))),
   h("h2", {}, "Downloads"), card(
     row("Download folder", d.download_dir, button("Change…", async () => { data = await api("settings/download-folder"); await drawSection("general"); })),
     flag("downloads", "ask_where_to_save", "Ask where to save each file"),
@@ -57,8 +57,7 @@ function general() {
     flag("tabs", "tab_sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
     row("Sleep after (minutes)", "Choose 1–1,440 minutes. Pinned tabs and tabs playing audio stay awake.", timeout),
     flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote)),
-  h("h2", {}, "Protected content"), widevine(),
-  h("h2", {}, "H.264 and AAC"), codecs()];
+  h("h2", {}, "Protected content"), widevine()];
 }
 
 /** Whether DRM-protected video and music can play, and with which module. */
@@ -68,81 +67,15 @@ function widevine() {
   // Ask Chromium itself: a local CEF build can have the codecs the stock one lacks.
   const h264 = document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E"') !== "";
   const status = active ? `Version ${active.version} in ${active.path}.` : found ? "Found, not loaded yet."
-    : "Not found. Prism downloads it a few minutes after starting; restart afterwards.";
+    : "Not found. Caliburn downloads it a few minutes after starting; restart afterwards.";
   const path = h("input", { type: "text", value: data.config.engine.widevine_path, placeholder: "Found automatically", "aria-label": "Widevine folder",
     onchange: (e) => attempt(() => change({ engine: { widevine_path: e.target.value } }, "general")) });
   // Name the folder only when the next start would load from another one.
   const next = changed && found && `version ${found.version}${found.path === active?.path ? "" : ` in ${found.path}`}`;
   return card(
-    row("Widevine", next ? `${status} Restart Prism to use ${next}.` : status),
-    row("Widevine folder", badPath ? "There is no Widevine module in this folder." : "Only needed for a copy Prism does not find. " + reloadNote, path),
+    row("Widevine", next ? `${status} Restart Caliburn to use ${next}.` : status),
+    row("Widevine folder", badPath ? "There is no Widevine module in this folder." : "Only needed for a copy Caliburn does not find. " + reloadNote, path),
     row("Limits", (h264 ? "" : "This build has no H.264 or AAC, so media that needs them cannot play. ") + "Some services refuse browsers they have not certified."));
-}
-
-const megabytes = (bytes) => `${Math.round(bytes / 1048576)} MB`;
-
-/**
- * The stock Chromium in Prism's packages cannot play H.264 or AAC. A runtime that can is
- * downloaded when the user asks, from a fixed host, and used from the next start on.
- * The card redraws itself while the download runs.
- */
-function codecs() {
-  const box = h("div", { class: "card" });
-  let state = data.runtime;
-  let timer;
-  // Why the server's offer could not be read; stays on the card, unlike a toast.
-  let checkError = "";
-  const set = (next) => { state = next; draw(); };
-  const call = (name, body) => async () => set(await api(name, body));
-  const watch = () => {
-    clearTimeout(timer);
-    // Checked when the timer fires: the card is not on the page yet while it is first drawn.
-    if (state.job.running) timer = setTimeout(() => box.isConnected && attempt(async () => set(await api("runtime"))), 500);
-  };
-
-  const download = async () => {
-    checkError = "";
-    let offer;
-    try { offer = await api("runtime/check"); } catch (error) { checkError = error.message; draw(); return; }
-    const note = h("p", {}, `Prism downloads Chromium ${offer.version.split("+")[0]} with H.264 and AAC (${megabytes(offer.size)}) from ${state.host}. `,
-      "The file is checked against the checksum in the server's manifest before anything is installed. It is used only if you keep it turned on, and you can remove it at any time.");
-    if (await dialog("Download the runtime?", note, "Download", () => api("runtime/install").then(set))) watch();
-  };
-  const restart = button("Restart Prism", async () => { await api("runtime/restart"); toast("Restarting…"); }, "primary");
-
-  const draw = () => {
-    const { installed, enabled, active, failure, job, supported } = state;
-    // Ask Chromium itself, so the card never claims more than the engine can do.
-    const plays = document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== "";
-    const rows = [];
-    if (!supported) {
-      rows.push(row("H.264 and AAC", "There is no prebuilt runtime for this system."));
-    } else if (job.running) {
-      const text = { manifest: "Looking for the runtime…", download: `Downloading… ${megabytes(job.done)} of ${megabytes(job.total)}`, unpack: "Unpacking…", check: "Checking that it starts…" }[job.phase] ?? "Working…";
-      rows.push(row("Getting the runtime", text,
-        h("progress", { style: "width:160px", max: job.total || 1, value: job.phase === "download" ? job.done : job.phase === "manifest" ? undefined : job.total }),
-        button("Cancel", call("runtime/cancel"), "text")));
-    } else if (installed && active && plays) {
-      rows.push(row("H.264 and AAC play", `Using the downloaded Chromium ${installed.version.split("+")[0]}.`, button("Turn off", call("runtime/enable", { on: false }), "text")));
-    } else if (installed && enabled) {
-      rows.push(row("Downloaded and on", "Restart Prism to play H.264 and AAC.", restart, button("Turn off", call("runtime/enable", { on: false }), "text")));
-    } else if (installed) {
-      rows.push(row("Downloaded, turned off", `Chromium ${installed.version.split("+")[0]}. Turn it on to play H.264 and AAC.`, button("Turn on", call("runtime/enable", { on: true }), "primary")));
-    } else {
-      rows.push(row(plays ? "H.264 and AAC play" : "H.264 and AAC do not play",
-        plays ? "This Prism was built with them." : "This Prism plays VP9, AV1, Opus, FLAC and MP3. Many sites also use H.264 and AAC; Prism can download a Chromium that plays them.",
-        !plays && button("Download…", download, "primary")));
-    }
-    if (installed && !job.running) rows.push(row("Remove the download", "Frees its disk space. Prism goes back to the Chromium it came with at the next start.",
-      button("Remove", async () => { if (await confirm("Remove the downloaded runtime?", "H.264 and AAC stop playing after the next start.", "Remove")) set(await api("runtime/remove")); }, "text danger")));
-    const problem = checkError || (job.phase === "failed" && job.error);
-    if (problem && !job.running) rows.push(row("The download did not work", h("span", { class: "error" }, problem), button("Try again", download, "text")));
-    if (failure && !job.running) rows.push(row("Prism went back to its own Chromium", failure));
-    box.replaceChildren(...rows);
-    watch();
-  };
-  draw();
-  return box;
 }
 
 function appearance() {
@@ -167,7 +100,7 @@ async function recolor(hex) {
 
 // ---------------- Privacy ----------------
 
-const PERMISSIONS = { shield: "Ad blocking", cookies: "Cookies", camera: "Camera", microphone: "Microphone", notifications: "Notifications", popups: "Pop-ups", location: "Location", javascript: "JavaScript", zoom: "Zoom", never_save_passwords: "Never save passwords" };
+const PERMISSIONS = { shield: "Ad blocking", cookies: "Cookies", camera: "Camera", microphone: "Microphone", notifications: "Notifications", popups: "Pop-ups", location: "Location", javascript: "JavaScript", zoom: "Zoom", trust: "Full speed", never_save_passwords: "Never save passwords" };
 
 async function privacy() {
   const p = data.config.privacy;
@@ -184,10 +117,11 @@ async function privacy() {
   return [card(
     flag("privacy", "adblock_enabled", "Block ads and trackers", `${data.blocked.toLocaleString()} requests blocked so far.`),
     flag("privacy", "reject_cookie_banners", "Reject cookie banners", "Answers “reject all”, and hides banners without that choice."),
-    flag("privacy", "https_upgrade", "Prefer secure connections", "Tries https first."),
+    flag("privacy", "https_upgrade", "Only secure connections", "Asks you before it opens a site without encryption."),
+    flag("privacy", "strict_unknown_sites", "Be strict with sites you do not know", "They run without the riskiest part of the engine until you bookmark them, save a login there or say that you trust them."),
     flag("privacy", "block_third_party_cookies", "Block third-party cookies", "Some sign-in buttons need them."),
     flag("privacy", "do_not_track", "Ask sites not to track me", "Sends Do Not Track and Global Privacy Control."),
-    flag("privacy", "clear_on_exit", "Forget everything on exit", "History, cookies and site data are deleted when Prism closes."),
+    flag("privacy", "clear_on_exit", "Forget everything on exit", "History, cookies and site data are deleted when Caliburn closes."),
     row("Clear browsing data", null, button("Clear…", clear))),
   h("details", {}, h("summary", {}, "Filter lists"), card(
     data.lists.map((list) => row(list.title, null, toggle(list.title, list.on, (on) => change({ privacy: { lists: { [list.id]: on } } })))),
@@ -209,7 +143,7 @@ async function passwords() {
     const first = h("input", { type: "password", autocomplete: "new-password" });
     const second = h("input", { type: "password", autocomplete: "new-password" });
     const done = await dialog(state.master ? "Change the master password" : "Set a master password", [
-      h("p", { class: "muted" }, "Prism asks for it once after every start, and to confirm that it is you where the system cannot. It cannot be recovered." + (state.master ? " Leave both fields empty to remove it." : "")),
+      h("p", { class: "muted" }, "Caliburn asks for it once after every start, and to confirm that it is you where the system cannot. It cannot be recovered." + (state.master ? " Leave both fields empty to remove it." : "")),
       field("Master password, at least 8 characters", first), field("Again", second)], "Save", async () => {
       if (first.value !== second.value) throw new Error("The passwords are not the same.");
       if (!first.value && !state.master) throw new Error("Enter a password.");
@@ -301,7 +235,7 @@ async function profiles() {
 /** Certificate authorities in the user's NSS database (~/.pki/nssdb), shared with other Chromium browsers. */
 async function certificates() {
   const { status, certificates: list, trust } = await api("certificates");
-  const restart = "Restart Prism for the change to take effect on open sites. Other Chromium browsers using the same database see it too.";
+  const restart = "Restart Caliburn for the change to take effect on open sites. Other Chromium browsers using the same database see it too.";
   if (!status.available) {
     const help = `Managing certificates needs “certutil”. Install the package ${status.package}, then reopen this page.`;
     if (!status.installable) return card(row("Certificate tool missing", help));
@@ -324,7 +258,7 @@ async function certificates() {
     button("Remove", async () => {
       if (await confirm(`Remove ${c.nickname}?`, "Sites that rely on it stop being trusted. " + restart, "Remove")) {
         await api("certificates/remove", { nickname: c.nickname });
-        toast("Removed. Restart Prism for the change to take effect.");
+        toast("Removed. Restart Caliburn for the change to take effect.");
         await drawSection("certificates");
       }
     }, "text danger")));
@@ -346,9 +280,9 @@ async function apps() {
 }
 
 function about() {
-  return card(row(`Prism ${data.version}`, `Chromium ${data.chromium}`, button("Check for updates", async () => {
+  return card(row(`Caliburn ${data.version}`, `Chromium ${data.chromium}`, button("Check for updates", async () => {
     const { version, page } = await api("settings/check-updates");
-    if (version) { toast(`Prism ${version} is available.`); await api("open", { url: page }); } else toast("Prism is up to date.");
+    if (version) { toast(`Caliburn ${version} is available.`); await api("open", { url: page }); } else toast("Caliburn is up to date.");
   })), row("Data folder", data.data));
 }
 

@@ -1,4 +1,4 @@
-//! `prism://passwords`: the saved logins, and the question in front of them.
+//! `caliburn://passwords`: the saved logins, and the question in front of them.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -16,7 +16,7 @@ use crate::system::{clipboard, polkit};
 use crate::vault::auth::{Reauth, Refused, Status, SystemCheck, decide};
 use crate::vault::origin_of;
 
-/// Answer `prism://<page>/api/passwords…`. Every answer says how the lock stands now.
+/// Answer `caliburn://<page>/api/passwords…`. Every answer says how the lock stands now.
 pub fn handle(call: &str, body: &Value) -> Result<Value> {
     let mut value = act(call, body)?;
     value["gate"] = gate();
@@ -126,7 +126,7 @@ fn require(body: &Value) -> Result<()> {
     ask(body, services::get().config().passwords.reauth_timeout)
 }
 
-/// The same for actions outside `prism://passwords`: an answer given there counts,
+/// The same for actions outside `caliburn://passwords`: an answer given there counts,
 /// but one given here leaves nothing open.
 pub fn require_once(body: &Value) -> Result<()> {
     ask(body, Reauth::EveryTime)
@@ -149,7 +149,7 @@ fn ask(body: &Value, timeout: Reauth) -> Result<()> {
     } else {
         let check = wait(polkit::check(attempt.overtaken()));
         if let SystemCheck::Unavailable(why) = &check {
-            eprintln!("prism: the system cannot ask for the user's password ({why})");
+            eprintln!("caliburn: the system cannot ask for the user's password ({why})");
         }
         decide(&check, has_master)?;
     }
@@ -189,11 +189,12 @@ pub fn lock() {
 
 /// Open pages ask again how things stand, and hide what they show if it is locked.
 pub fn changed() {
+    services::get().sites.trust_changed();
     on_every_window(|app| {
         for view in app.views().iter().filter(|v| is_page(&v.current_url())) {
             view.with_host(|browser, _| {
                 if let Some(frame) = browser.main_frame() {
-                    frame.execute_java_script(Some(&"dispatchEvent(new Event('prism-passwords'))".into()), None, 0);
+                    frame.execute_java_script(Some(&"dispatchEvent(new Event('caliburn-passwords'))".into()), None, 0);
                 }
             });
         }
@@ -201,11 +202,11 @@ pub fn changed() {
 }
 
 fn is_page(url: &str) -> bool {
-    url.strip_prefix("prism://passwords").is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    url.strip_prefix("caliburn://passwords").is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
 thread_local! {
-    /// The pages showing `prism://passwords`, in any window. UI thread only.
+    /// The pages showing `caliburn://passwords`, in any window. UI thread only.
     static PAGES: RefCell<HashSet<ViewId>> = RefCell::default();
 }
 
@@ -231,10 +232,10 @@ mod tests {
 
     #[test]
     fn only_the_passwords_page_keeps_them_unlocked() {
-        for url in ["prism://passwords", "prism://passwords/", "prism://passwords/#7", "prism://passwords?x"] {
+        for url in ["caliburn://passwords", "caliburn://passwords/", "caliburn://passwords/#7", "caliburn://passwords?x"] {
             assert!(is_page(url), "{url}");
         }
-        for url in ["prism://passwordsx/", "prism://settings/#passwords", "https://a.test/prism://passwords", ""] {
+        for url in ["caliburn://passwordsx/", "caliburn://settings/#passwords", "https://a.test/caliburn://passwords", ""] {
             assert!(!is_page(url), "{url}");
         }
     }

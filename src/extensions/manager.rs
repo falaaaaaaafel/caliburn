@@ -1,6 +1,6 @@
 //! Installed Chromium extensions.
 //!
-//! CEF has no API to load extensions any more; Prism uses the browser-level
+//! CEF has no API to load extensions any more; Caliburn uses the browser-level
 //! DevTools command `Extensions.loadUnpacked` over its private pipe. Loads do
 //! not outlive the process, so every enabled extension is loaded again at
 //! start (its stored data is kept by Chromium). Disabling goes through a tiny
@@ -70,7 +70,7 @@ impl Entry {
     }
 }
 
-/// For `prism://extensions`.
+/// For `caliburn://extensions`.
 #[derive(Debug, Serialize)]
 pub struct Row {
     pub id: String,
@@ -178,23 +178,23 @@ impl Manager {
             return;
         }
         if let Err(err) = self.ensure_helper() {
-            eprintln!("prism: the extension helper did not start: {err:#}");
+            eprintln!("caliburn: the extension helper did not start: {err:#}");
         }
         let mut changed = Vec::new();
         for record in records {
-            // Only what Prism itself unpacked; a developer's folder is left as it is.
+            // Only what Caliburn itself unpacked; a developer's folder is left as it is.
             if record.source == "store" {
                 match crx::refresh(Path::new(&record.dir)) {
                     Ok(true) => changed.push(record.id.clone()),
                     Ok(false) => {}
-                    Err(err) => eprintln!("prism: {} was not brought up to date: {err:#}", record.name),
+                    Err(err) => eprintln!("caliburn: {} was not brought up to date: {err:#}", record.name),
                 }
             }
             self.open(record);
         }
         for id in changed {
             if let Err(err) = services::get().runtime.block_on(self.renew_worker(&id)) {
-                eprintln!("prism: the extension {id} may still run its old background script: {err:#}");
+                eprintln!("caliburn: the extension {id} may still run its old background script: {err:#}");
             }
         }
         crate::app::on_ui_thread(|app| app.extensions_changed());
@@ -233,6 +233,11 @@ impl Manager {
             Some(listed) => *listed = entry,
             None => entries.push(entry),
         }
+        drop(entries);
+        // The user chose it, so its code runs at full speed. Before it is loaded.
+        if let Some(services) = services::try_get() {
+            services.sites.trust_changed();
+        }
     }
 
     /// Close the helper page before the engine shuts down.
@@ -247,7 +252,7 @@ impl Manager {
         if helper.is_some() {
             return Ok(());
         }
-        let dir = self.dir.join("prism-helper");
+        let dir = self.dir.join("caliburn-helper");
         std::fs::create_dir_all(&dir)?;
         for (name, text) in HELPER_FILES {
             std::fs::write(dir.join(name), text)?;
@@ -280,8 +285,8 @@ impl Manager {
     async fn ask_helper(&self, call: String) -> Result<Value> {
         let view = self.helper.lock().ok().and_then(|h| h.clone()).context("the extension helper is not running")?;
         for _ in 0..50 {
-            if evaluate(&view, "typeof prism === 'object'".into()).await.is_ok_and(|v| v == true) {
-                return evaluate(&view, format!("prism.{call}")).await;
+            if evaluate(&view, "typeof caliburn === 'object'".into()).await.is_ok_and(|v| v == true) {
+                return evaluate(&view, format!("caliburn.{call}")).await;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -354,6 +359,17 @@ impl Manager {
             pinned: true,
             installed_at: now(),
         };
+        if pipe::is_closed() {
+            // The first one. Chromium was started without the means to run any.
+            db().put_chrome_extension(&record)?;
+            let name = record.name.clone();
+            self.put(Entry { record, info, loaded: false, error: None, badge: String::new(), popup: None, listens: HashSet::new() });
+            crate::app::on_ui_thread(move |app| {
+                app.extensions_changed();
+                app.toast(&format!("{name} was added. It starts the next time you open Caliburn."));
+            });
+            return Ok(());
+        }
         let before = self.get(id);
         let entry = tokio::task::spawn_blocking(move || -> Result<Entry> {
             self.ensure_helper()?;
@@ -384,6 +400,9 @@ impl Manager {
         if !crate::app::confirm_extension(&info).await {
             return Ok(());
         }
+        if pipe::is_closed() {
+            return self.finish(&crx::unpacked_id(&dir)?, "unpacked", dir, info).await;
+        }
         let folder = dir.clone();
         let id = tokio::task::spawn_blocking(move || load(&folder)).await??;
         self.finish(&id, "unpacked", dir, info).await
@@ -392,7 +411,9 @@ impl Manager {
     pub async fn set_enabled(&'static self, id: &str, enabled: bool) -> Result<()> {
         let _one = self.work.lock().await;
         let entry = self.get(id).context("the extension is not installed")?;
-        if entry.loaded {
+        if pipe::is_closed() {
+            // Nothing runs yet; the next start goes by the list.
+        } else if entry.loaded {
             self.ask_helper(format!("setEnabled({}, {enabled})", json!(id))).await?;
         } else if enabled {
             let dir = PathBuf::from(&entry.record.dir);
@@ -401,7 +422,7 @@ impl Manager {
         db().set_chrome_extension_flags(id, enabled, entry.record.pinned)?;
         self.change(id, |e| {
             e.record.enabled = enabled;
-            e.loaded |= enabled;
+            e.loaded |= enabled && !pipe::is_closed();
             e.error = None;
         });
         Ok(())
@@ -418,14 +439,15 @@ impl Manager {
     pub async fn remove(&'static self, id: &str) -> Result<()> {
         let _one = self.work.lock().await;
         let entry = self.get(id).context("the extension is not installed")?;
-        if entry.error.is_none() {
+        // With the pipe closed Chromium has never heard of it.
+        if entry.error.is_none() && !pipe::is_closed() {
             if !entry.loaded {
                 // Chromium only erases the data of extensions it knows.
                 let dir = PathBuf::from(&entry.record.dir);
                 tokio::task::spawn_blocking(move || load(&dir)).await??;
             }
             if let Err(err) = self.forget_uninstall_url(&entry).await {
-                eprintln!("prism: {} may open a page as it goes: {err:#}", entry.record.name);
+                eprintln!("caliburn: {} may open a page as it goes: {err:#}", entry.record.name);
             }
             let owned = id.to_string();
             tokio::task::spawn_blocking(move || pipe::call("Extensions.uninstall", json!({ "id": owned }))).await??;
@@ -441,11 +463,11 @@ impl Manager {
     }
 
     /// Clear `runtime.setUninstallURL`. Chromium would open that page in a window
-    /// of its own, outside Prism. Only the extension itself may clear it, so one
+    /// of its own, outside Caliburn. Only the extension itself may clear it, so one
     /// of its files is opened out of sight: the manifest, which runs no code.
     async fn forget_uninstall_url(&'static self, entry: &Entry) -> Result<()> {
         // A disabled extension's files cannot be opened, yet its page would be.
-        // Switched on whatever Prism believes: Chromium can disable one itself.
+        // Switched on whatever Caliburn believes: Chromium can disable one itself.
         tokio::task::spawn_blocking(move || self.ensure_helper()).await??;
         self.ask_helper(format!("setEnabled({}, true)", json!(entry.record.id))).await?;
         let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
@@ -470,13 +492,13 @@ impl Manager {
     }
 
     /// Bring store extensions up to date. New versions start with the next
-    /// launch of Prism, so nothing changes under an open page.
+    /// launch of Caliburn, so nothing changes under an open page.
     pub async fn update_all(&'static self) {
         // From the database: it already names versions that start next time.
         let installed = db().chrome_extensions().unwrap_or_default();
         for record in installed.into_iter().filter(|r| r.source == "store") {
             if let Err(err) = self.update(&record).await {
-                eprintln!("prism: {} was not updated: {err:#}", record.name);
+                eprintln!("caliburn: {} was not updated: {err:#}", record.name);
             }
         }
     }
@@ -495,8 +517,7 @@ impl Manager {
         let _one = self.work.lock().await;
         let staged = self.stage(id, download(&url).await?).await?;
         let info = crx::info(&staged)?;
-        let known = crx::describe(&crx::info(Path::new(&old.dir))?);
-        if crx::describe(&info).iter().any(|p| !known.contains(p) && p != "No special permissions") {
+        if !crx::additions(&crx::info(Path::new(&old.dir))?, &info).is_empty() {
             // Asking for more than before needs the user's consent again.
             if !crate::app::confirm_extension(&info).await {
                 let _ = std::fs::remove_dir_all(&staged);
@@ -638,7 +659,7 @@ impl Manager {
         let call = format!("send({}, {}, {args})", json!(id), json!(event));
         services::get().runtime.spawn(async move {
             if let Err(err) = self.ask_helper(call).await {
-                eprintln!("prism: an extension was not told about a tab: {err:#}");
+                eprintln!("caliburn: an extension was not told about a tab: {err:#}");
             }
         });
     }
@@ -710,7 +731,7 @@ async fn download(url: &str) -> Result<Vec<u8>> {
     let client = crate::system::plain_client(Duration::from_secs(300))?;
     let mut response = client.get(url).send().await.context("the Chrome Web Store cannot be reached")?.error_for_status()?;
     if response.status() == reqwest::StatusCode::NO_CONTENT {
-        bail!("the Chrome Web Store has no version of this extension for Prism");
+        bail!("the Chrome Web Store has no version of this extension for Caliburn");
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {

@@ -121,7 +121,7 @@ pub fn icon_response(host: &str) -> Response {
     }
 }
 
-/// `wallpaper?<mtime>` (relative to `prism://newtab/`) while a readable picture is set.
+/// `wallpaper?<mtime>` (relative to `caliburn://newtab/`) while a readable picture is set.
 /// The query changes with the file, so a new picture is never shown from a stale copy.
 fn wallpaper_address(dir: &Path, config: &Config) -> Option<String> {
     let path = wallpaper_file(dir, config)?;
@@ -135,7 +135,7 @@ fn wallpaper_file(dir: &Path, config: &Config) -> Option<PathBuf> {
     config.appearance.newtab_wallpaper_path.as_deref().map(|name| dir.join(name))
 }
 
-/// `prism://newtab/wallpaper`: the picture with its real type; never cached.
+/// `caliburn://newtab/wallpaper`: the picture with its real type; never cached.
 pub fn wallpaper_response() -> Response {
     let services = services::get();
     wallpaper_response_for(&services.dir, &services.config())
@@ -234,7 +234,7 @@ fn tiles_from(db: &crate::storage::db::Database, rows: u8) -> Vec<Option<Tile>> 
     let slots = rows.clamp(1, 2) as usize * COLUMNS;
     let frequent = db.shortcut_candidates(FREQUENT_CANDIDATES).unwrap_or_default();
     if !frequent.is_empty() && let Err(err) = db.retire_default_pins() {
-        eprintln!("prism: cannot retire default shortcuts: {err:#}");
+        eprintln!("caliburn: cannot retire default shortcuts: {err:#}");
     }
     let pins = db.pins().unwrap_or_default();
     let hidden = db.hidden_hosts().unwrap_or_default();
@@ -370,7 +370,7 @@ fn weather_state(config: &Config, force: bool) -> (Value, bool) {
                     state.cache = Some(cache);
                 }
                 Err(err) => {
-                    eprintln!("prism: weather unavailable: {err:#}");
+                    eprintln!("caliburn: weather unavailable: {err:#}");
                     state.failed_at = now();
                 }
             }
@@ -433,7 +433,7 @@ mod tests {
     fn shortcut_addresses_are_validated() {
         assert_eq!(shortcut_url("github.com").unwrap(), "https://github.com/");
         assert_eq!(shortcut_url(" http://localhost:3000/app ").unwrap(), "http://localhost:3000/app");
-        for bad in ["hello", "two words.com", "", "javascript:alert(1)", "file:///etc/passwd", "prism://settings"] {
+        for bad in ["hello", "two words.com", "", "javascript:alert(1)", "file:///etc/passwd", "caliburn://settings"] {
             assert!(shortcut_url(bad).is_err(), "{bad}");
         }
     }
@@ -497,7 +497,7 @@ mod tests {
         use crate::storage::db::Database;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         let db = Database::open(&path).unwrap();
         db.seed_default_pins().unwrap();
         db.set_pin(1, "https://www.youtube.com/", "Edited").unwrap();
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn look_and_shortcuts_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         {
             let db = crate::storage::db::Database::open(&path).unwrap();
             db.seed_default_pins().unwrap();

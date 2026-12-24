@@ -1,5 +1,5 @@
 //! Userscripts (Tampermonkey-compatible) and user styles (Stylus-compatible)
-//! that Prism runs itself, without an extension.
+//! that Caliburn runs itself, without an extension.
 //!
 //! [`store`] keeps the installed items and compiles them into
 //! [`Injection`]s; `cef_engine::cdp` registers those with every page. Scripts
@@ -35,13 +35,13 @@ pub struct Injection {
     pub source: String,
     /// Isolated world, or `None` for the page's own.
     pub world: Option<String>,
-    /// `(world, binding)` of a script with a channel to Prism.
+    /// `(world, binding)` of a script with a channel to Caliburn.
     pub channel: Option<(String, String)>,
 }
 
 /// The world and the channel of script `id`.
 pub fn world_names(id: i64) -> (String, String) {
-    (format!("prism-us-{id}"), format!("prismus{id}"))
+    (format!("caliburn-us-{id}"), format!("caliburnus{id}"))
 }
 
 /// A `GM_registerMenuCommand` of an open page.
@@ -60,7 +60,7 @@ pub struct Userscripts {
     injections: RwLock<Arc<Vec<Injection>>>,
     menus: Mutex<HashMap<ViewId, Vec<MenuCommand>>>,
     requests: Mutex<Requests>,
-    client: OnceLock<reqwest::Client>,
+    client: OnceLock<gm::Clients>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +105,7 @@ impl Userscripts {
     }
 
     pub fn run_menu(&self, view: &View, command: &MenuCommand) {
-        cdp::reply_to(view, &command.origin, "__prismMenu", &json!(command.id));
+        cdp::reply_to(view, &command.origin, "__caliburnMenu", &json!(command.id));
     }
 
     /// The page in `view` went away.
@@ -125,7 +125,7 @@ impl Userscripts {
 
     /// A message over the channel `binding` (CEF's UI thread; must not block).
     pub fn received(&'static self, view: &View, origin: Origin, binding: &str, payload: &str) {
-        let Some(id) = binding.strip_prefix("prismus").and_then(|n| n.parse::<i64>().ok()) else { return };
+        let Some(id) = binding.strip_prefix("caliburnus").and_then(|n| n.parse::<i64>().ok()) else { return };
         if payload.len() > gm::MAX_MESSAGE_BYTES {
             return;
         }
@@ -133,7 +133,7 @@ impl Userscripts {
         let view = view.clone();
         services::get().runtime.spawn(async move {
             let answer = self.handle(&view, &origin, id, m).await.unwrap_or_else(|(kind, message)| gm::error_reply(&message, kind));
-            cdp::reply_to(&view, &origin, "__prismReply", &json!({ "n": n, "r": answer }));
+            cdp::reply_to(&view, &origin, "__caliburnReply", &json!({ "n": n, "r": answer }));
         });
     }
 
@@ -169,12 +169,14 @@ impl Userscripts {
                 let client = match self.client.get() {
                     Some(client) => client.clone(),
                     None => {
-                        let client = gm::client().map_err(|e| ("error", e.to_string()))?;
+                        let client = gm::Clients::new().map_err(|e| ("error", e.to_string()))?;
                         self.client.get_or_init(|| client).clone()
                     }
                 };
                 let key = (view.id, id, request.id);
-                let policy = XhrPolicy { connects: meta.connects, approved, page: request.page.clone() };
+                // Not what the script says it is on.
+                let page = view.cdp.frames.lock().ok().and_then(|f| f.origin_of(origin)).unwrap_or_default();
+                let policy = XhrPolicy { connects: meta.connects, approved, page };
                 let task = {
                     let mut requests = self.requests.lock().map_err(|_| ("error", "busy".to_string()))?;
                     if requests.keys().filter(|(v, s, _)| *v == view.id && *s == id).count() >= gm::MAX_INFLIGHT {

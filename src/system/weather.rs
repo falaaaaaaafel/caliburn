@@ -2,7 +2,7 @@
 //!
 //! The only hosts contacted are `geocoding-api.open-meteo.com` and
 //! `api.open-meteo.com`, and only while the widget is enabled. The result is
-//! cached in `~/.cache/prism/weather.json` for 30 minutes, so opening a New Tab
+//! cached in `~/.cache/caliburn/weather.json` for 30 minutes, so opening a New Tab
 //! never waits for the network.
 
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ impl Cache {
 }
 
 pub fn cache_path() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".cache")).join("prism").join("weather.json")
+    dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".cache")).join("caliburn").join("weather.json")
 }
 
 pub fn load_cache() -> Option<Cache> {
@@ -70,7 +70,7 @@ pub fn save_cache(cache: &Cache) {
         std::fs::rename(&tmp, &path)
     };
     if let Err(err) = write() {
-        eprintln!("prism: could not save the weather cache: {err}");
+        eprintln!("caliburn: could not save the weather cache: {err}");
     }
 }
 

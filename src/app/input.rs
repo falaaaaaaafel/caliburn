@@ -1,4 +1,4 @@
-//! Keyboard, pointer and input method: to Prism's shortcuts or to the page.
+//! Keyboard, pointer and input method: to Caliburn's shortcuts or to the page.
 
 use std::time::{Duration, Instant};
 
@@ -305,7 +305,7 @@ impl App {
         EventResult::PreventDefault
     }
 
-    /// The page (not a Prism text field) now has or lost the keyboard.
+    /// The page (not a Caliburn text field) now has or lost the keyboard.
     pub(super) fn page_focus_changed(&self) {
         if self.ui.get_page_focused() {
             self.ui.window().with_winit_window(|w| w.set_ime_allowed(true));

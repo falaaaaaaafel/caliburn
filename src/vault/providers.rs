@@ -21,6 +21,7 @@ use super::keyring::{Error, attributes, on_thread};
 type Result<T> = std::result::Result<T, Error>;
 
 /// The shared name is here too, for items outside its default collection.
+#[cfg(not(test))]
 pub const KNOWN: [&str; 3] = ["org.freedesktop.secrets", "org.kde.secretservicecompat", "org.gnome.keyring"];
 
 const PATH: &str = "/org/freedesktop/secrets";

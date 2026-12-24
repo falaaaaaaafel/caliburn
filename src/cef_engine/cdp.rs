@@ -1,8 +1,8 @@
-//! The per-page DevTools session: how Prism's content script, userscripts and
+//! The per-page DevTools session: how Caliburn's content script, userscripts and
 //! user styles get into pages, and how they talk back.
 //!
 //! Chromium keeps the scripts registered here and runs them in every new
-//! document before the page's own code. Prism's script lives in an isolated
+//! document before the page's own code. Caliburn's script lives in an isolated
 //! world named [`WORLD`]: it sees the page's DOM but not its JavaScript, and
 //! the page sees neither the script nor the binding. `Runtime.enable` and
 //! `Page.enable` are required: without them the scripts never run in a
@@ -22,8 +22,8 @@ use super::client::EngineEvent;
 use super::view::{View, ViewKind, lock};
 use super::{emit, on_ui};
 
-pub const WORLD: &str = "prism";
-pub const BINDING: &str = "__prismSend";
+pub const WORLD: &str = "caliburn";
+pub const BINDING: &str = "__caliburnSend";
 
 type Reply = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
@@ -40,6 +40,7 @@ pub struct Channel {
     context: AtomicI64,
     /// Origin of each of the pages' own JavaScript contexts, as Chromium reports it.
     origins: Mutex<HashMap<i64, String>>,
+    pub frames: Mutex<Frames>,
     /// Id of the page's top frame, to tell its first paint from a sub-frame's.
     main_frame: Mutex<String>,
 }
@@ -50,6 +51,7 @@ impl Channel {
         lock(&self.sessions).clear();
         self.context.store(0, Ordering::Relaxed);
         lock(&self.origins).clear();
+        *lock(&self.frames) = Frames::default();
         for (_, reply) in lock(&self.pending).drain() {
             reply(Err("the page was closed".into()));
         }
@@ -57,6 +59,28 @@ impl Channel {
 
     pub fn main_context(&self) -> Option<i64> {
         Some(self.context.load(Ordering::Relaxed)).filter(|c| *c != 0)
+    }
+}
+
+/// Which frame every script context is in, and whose page each frame shows. Chromium's own word, so a
+/// script cannot claim to be on another site.
+#[derive(Default)]
+pub struct Frames {
+    /// `(session, context)` → frame.
+    contexts: HashMap<(Option<String>, i64), String>,
+    /// Frame → origin of its page.
+    origins: HashMap<String, String>,
+}
+
+impl Frames {
+    fn forget_session(&mut self, session: Option<&str>) {
+        self.contexts.retain(|(of, _), _| of.as_deref() != session);
+        let used: std::collections::HashSet<&String> = self.contexts.values().collect();
+        self.origins.retain(|frame, _| used.contains(frame));
+    }
+
+    pub fn origin_of(&self, from: &Origin) -> Option<String> {
+        self.origins.get(self.contexts.get(&(from.session.clone(), from.context))?).cloned()
     }
 }
 
@@ -258,9 +282,9 @@ pub fn call(
     on_ui(send);
 }
 
-/// Answer a message: calls `globalThis.__prismReceive(json)` in the sender's world.
+/// Answer a message: calls `globalThis.__caliburnReceive(json)` in the sender's world.
 pub fn reply(view: &View, origin: &Origin, value: &Value) {
-    reply_to(view, origin, "__prismReceive", value);
+    reply_to(view, origin, "__caliburnReceive", value);
 }
 
 pub fn reply_to(view: &View, origin: &Origin, function: &str, value: &Value) {
@@ -311,26 +335,43 @@ fn received(view: &View, mut message: Value) {
             if let Some(child) = params["sessionId"].as_str() {
                 lock(&view.cdp.sessions).retain(|s| s != child);
                 lock(&view.cdp.installed).remove(child);
+                lock(&view.cdp.frames).forget_session(Some(child));
             }
         }
-        Some("Runtime.executionContextCreated") if session.is_none() => {
+        Some("Runtime.executionContextCreated") => {
             let context = &params["context"];
-            if context["auxData"]["isDefault"].as_bool() == Some(true)
+            if let (Some(id), Some(frame)) = (context["id"].as_i64(), context["auxData"]["frameId"].as_str()) {
+                let mut frames = lock(&view.cdp.frames);
+                frames.contexts.insert((session.clone(), id), frame.to_string());
+                if context["auxData"]["isDefault"].as_bool() == Some(true) {
+                    frames.origins.insert(frame.to_string(), context["origin"].as_str().unwrap_or_default().trim_end_matches('/').to_string());
+                }
+            }
+            if session.is_none()
+                && context["auxData"]["isDefault"].as_bool() == Some(true)
                 && let (Some(id), Some(site)) = (context["id"].as_i64(), context["origin"].as_str())
             {
                 lock(&view.cdp.origins).insert(id, site.trim_end_matches('/').to_string());
             }
         }
-        Some("Runtime.executionContextDestroyed") if session.is_none() => {
-            if let Some(id) = params["executionContextId"].as_i64()
+        Some("Runtime.executionContextDestroyed") => {
+            let id = params["executionContextId"].as_i64();
+            if let Some(id) = id {
+                lock(&view.cdp.frames).contexts.remove(&(session.clone(), id));
+            }
+            if session.is_none()
+                && let Some(id) = id
                 && lock(&view.cdp.origins).remove(&id).is_some()
             {
                 crate::hid::bridge::context_gone(view.id, Some(id));
             }
         }
-        Some("Runtime.executionContextsCleared") if session.is_none() => {
-            lock(&view.cdp.origins).clear();
-            crate::hid::bridge::context_gone(view.id, None);
+        Some("Runtime.executionContextsCleared") => {
+            lock(&view.cdp.frames).forget_session(session.as_deref());
+            if session.is_none() {
+                lock(&view.cdp.origins).clear();
+                crate::hid::bridge::context_gone(view.id, None);
+            }
         }
         Some("Page.frameStartedNavigating") if session.is_none() => {
             // Before the page commits; see `View::navigation_started`.

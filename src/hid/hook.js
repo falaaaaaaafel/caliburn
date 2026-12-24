@@ -1,5 +1,5 @@
-// `navigator.hid` for Prism's off-screen pages. Runs in the page's own world,
-// before the page's scripts. Requests go to Prism through a binding only this
+// `navigator.hid` for Caliburn's off-screen pages. Runs in the page's own world,
+// before the page's scripts. Requests go to Caliburn through a binding only this
 // script holds; who may use which device is decided there, not here.
 (() => {
   "use strict";
@@ -40,7 +40,7 @@
       }
       const id = ++next;
       const message = stringify({ id, op, ...args });
-      // Prism ignores longer messages; say so rather than never answer.
+      // Caliburn ignores longer messages; say so rather than never answer.
       if (message.length > 200000) {
         reject(new TypeError("The request is too large."));
         return;

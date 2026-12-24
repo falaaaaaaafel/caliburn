@@ -40,7 +40,7 @@ pub enum RunAt {
     DocumentEnd,
     #[default]
     DocumentIdle,
-    /// Tampermonkey's context-menu scripts; Prism has no page context menu hook.
+    /// Tampermonkey's context-menu scripts; Caliburn has no page context menu hook.
     ContextMenu,
 }
 
@@ -67,7 +67,7 @@ impl RunAt {
     }
 }
 
-/// Violentmonkey's `@inject-into` (also a per-script override in Prism).
+/// Violentmonkey's `@inject-into` (also a per-script override in Caliburn).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum InjectInto {
@@ -162,7 +162,7 @@ pub const PRIVILEGED_GRANTS: &[&str] = &[
     "GM_registerMenuCommand",
 ];
 
-/// Grants Prism implements (others are installed but reported as unsupported).
+/// Grants Caliburn implements (others are installed but reported as unsupported).
 const SUPPORTED_GRANTS: &[&str] = &[
     "none",
     "unsafeWindow",
@@ -258,7 +258,7 @@ fn parse_script(source: &str) -> Result<Meta, String> {
         .collect();
     if !unsupported.is_empty() {
         let list: Vec<&str> = unsupported.iter().map(|s| s.as_str()).collect();
-        meta.warnings.push(format!("Not supported by Prism: {}", list.join(", ")));
+        meta.warnings.push(format!("Not supported by Caliburn: {}", list.join(", ")));
     }
     if meta.run_at == RunAt::ContextMenu {
         meta.warnings.push("@run-at context-menu is not supported; the script runs when the page is idle.".into());
@@ -378,7 +378,7 @@ fn parse_style(source: &str) -> Result<Meta, String> {
     }
     if !matches!(meta.preprocessor.as_str(), "default" | "uso") {
         return Err(format!(
-            "The {} preprocessor is not supported; Prism reads plain CSS (\"default\" or \"uso\").",
+            "The {} preprocessor is not supported; Caliburn reads plain CSS (\"default\" or \"uso\").",
             meta.preprocessor
         ));
     }

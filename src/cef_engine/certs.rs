@@ -1,7 +1,7 @@
 //! TLS certificates: what to show about one, and what happens when Chromium refuses one.
 //!
 //! A refused certificate is never accepted on the spot. `on_certificate_error` cancels the load and
-//! remembers what it saw here; `on_load_error` then opens `prism://certerror/?id=…`, whose page asks
+//! remembers what it saw here; `on_load_error` then opens `caliburn://certerror/?id=…`, whose page asks
 //! for the details and, if the user insists, for [`allow`]. That adds the pair *site + certificate
 //! fingerprint* to a list that lives as long as the process, and the page loads the address again.
 //! Chromium's own checks stay on for everything else, and a different certificate on the same site
@@ -373,7 +373,7 @@ pub struct Refused {
 struct Store {
     next: u64,
     refused: HashMap<u64, Refused>,
-    /// Sites and certificates the user chose to continue to, until Prism ends.
+    /// Sites and certificates the user chose to continue to, until Caliburn ends.
     allowed: HashSet<(String, String)>,
 }
 
@@ -447,16 +447,16 @@ pub fn allow(id: u64, url: &str) -> Option<String> {
     Some(refused.url)
 }
 
-/// The error page's address, `prism://certerror/?id=…`; the original address rides along so that
+/// The error page's address, `caliburn://certerror/?id=…`; the original address rides along so that
 /// the page can offer a retry after a restart, when the number is gone.
 pub fn page_address(id: u64, url: &str) -> String {
     let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("id", &id.to_string()).append_pair("url", url).finish();
-    format!("prism://certerror/?{query}")
+    format!("caliburn://certerror/?{query}")
 }
 
-/// The refused number and address in a `prism://certerror/` address.
+/// The refused number and address in a `caliburn://certerror/` address.
 pub fn parse_page_address(address: &str) -> Option<(Option<u64>, String)> {
-    let rest = address.strip_prefix("prism://certerror/")?;
+    let rest = address.strip_prefix("caliburn://certerror/")?;
     let query = rest.strip_prefix('?').unwrap_or_default().split('#').next().unwrap_or_default();
     let (mut id, mut url) = (None, String::new());
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -560,7 +560,7 @@ mod tests {
     fn the_error_page_address_round_trips() {
         let address = page_address(5, "https://x.test/a?b=c&d");
         assert_eq!(parse_page_address(&address), Some((Some(5), "https://x.test/a?b=c&d".to_string())));
-        assert_eq!(parse_page_address("prism://settings/"), None);
-        assert_eq!(parse_page_address("prism://certerror/"), Some((None, String::new())));
+        assert_eq!(parse_page_address("caliburn://settings/"), None);
+        assert_eq!(parse_page_address("caliburn://certerror/"), Some((None, String::new())));
     }
 }

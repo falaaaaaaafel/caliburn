@@ -19,8 +19,8 @@ use crate::system::{desktop, favicons, tab_icons};
 use crate::ui::{InstallOffer, MenuRow};
 use crate::webapps::{self, Icon, Manifest, WebApp};
 
-/// Offered when a site has no icon Prism can use.
-const FALLBACK_ICON: &[u8] = include_bytes!("../../assets/icons/prism-256x256.png");
+/// Offered when a site has no icon Caliburn can use.
+const FALLBACK_ICON: &[u8] = include_bytes!("../../assets/icons/caliburn-256x256.png");
 /// The page answers DevTools in milliseconds; a page that does not is not waited for.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(2);
 /// One icon download.
@@ -85,7 +85,7 @@ struct Open {
     app: WebApp,
     /// `None` while the real one is being looked for.
     icon: Option<Icon>,
-    /// The name as Prism put it in the field, to tell whether the person has typed since.
+    /// The name as Caliburn put it in the field, to tell whether the person has typed since.
     shown_name: String,
     _lookup: Option<StopOnDrop>,
 }
@@ -145,7 +145,7 @@ async fn bytes_of(client: &reqwest::Client, url: &str, page_host: &str) -> Optio
     }
     let parsed = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
     let host = parsed.host_str()?.to_ascii_lowercase();
-    // A public page must not make Prism probe the local network.
+    // A public page must not make Caliburn probe the local network.
     if host != page_host && !favicons::fetchable_host(&host) {
         return None;
     }
@@ -221,7 +221,7 @@ async fn best_icon(client: &reqwest::Client, candidates: &[String], page_host: &
     results.into_iter().flatten().flatten().find(|f| matches!(f, Fetched::Svg(_)))
 }
 
-/// The tab's own icon, stretched to the launcher's size; else Prism's.
+/// The tab's own icon, stretched to the launcher's size; else Caliburn's.
 fn stand_in(origin: Option<&str>) -> RgbaImage {
     let stored = origin.and_then(|o| services::db().favicon(o).ok().flatten());
     stored
@@ -263,7 +263,10 @@ async fn build(url: &str, title: &str, manifest: Manifest, links: Option<Value>,
     let name = [manifest.name, webapps::clean_name(title), host.clone()].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
     let app = WebApp { id: webapps::app_id(&start, &provisional.profile), name, url: start, profile: provisional.profile };
 
-    let found = match crate::system::plain_client(ICON_REQUEST_TIMEOUT) {
+    // A public page must not make Caliburn probe the local network; a page in it may use its own host.
+    let public = url::Url::parse(url).is_ok_and(|u| crate::system::net::is_public(&u));
+    let client = if public { crate::system::net::public_client(ICON_REQUEST_TIMEOUT) } else { crate::system::plain_client(ICON_REQUEST_TIMEOUT) };
+    let found = match client {
         Ok(client) => tokio::time::timeout(ICON_DEADLINE, best_icon(&client, &candidates, &host)).await.ok().flatten(),
         Err(_) => None,
     };
@@ -455,7 +458,7 @@ impl App {
             ..Default::default()
         };
         vec![
-            row("open-in-browser", "Open in Prism", i.get_open_external(), ""),
+            row("open-in-browser", "Open in Caliburn", i.get_open_external(), ""),
             row("copy-url", "Copy page address", i.get_copy(), ""),
             MenuRow { separator: true, ..Default::default() },
             row("find", "Find in page", i.get_search(), "Ctrl+F"),
@@ -602,7 +605,7 @@ mod tests {
     #[test]
     fn a_finished_offer_is_reused_for_the_same_page_only() {
         let prepared = |genuine| Prepared {
-            app: WebApp { id: "prism-app-x-1".into(), name: "X".into(), url: "https://x.test/".into(), profile: "default".into() },
+            app: WebApp { id: "caliburn-app-x-1".into(), name: "X".into(), url: "https://x.test/".into(), profile: "default".into() },
             icon: Icon::Svg(Vec::new()),
             pixels: None,
             genuine,

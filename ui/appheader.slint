@@ -60,7 +60,7 @@ export component AppHeader inherits Rectangle {
             count := Text { x: 31px; height: parent.height; visible: Shell.blocked > 0; text: Shell.blocked; vertical-alignment: center; font-size: Theme.label-md; font-weight: 600; color: Theme.on-surface-variant; }
             shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
         }
-        IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Prism"; clicked => { Shell.command("open-in-browser"); } }
+        IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Caliburn"; clicked => { Shell.command("open-in-browser"); } }
         IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; icon-rotation: self.selected ? 90deg : 0deg; animate icon-rotation { duration: Motion.spring; easing: Motion.springy; } clicked => { Shell.command("menu"); } }
         Rectangle { width: WindowChrome.shown ? WindowChrome.width - 8px : 0px; }
     }

@@ -233,7 +233,7 @@ fn login_keys(profile: &Path, notes: &mut Vec<String>) -> Result<Vec<Vec<u8>>> {
         Ok(text) if text == b"password-check" => {}
         Ok(_) => bail!("the profile has a primary password"),
         Err(err) if err.is::<WrongKey>() => bail!("the profile has a primary password"),
-        Err(err) => return Err(err.context("key4.db is in a format Prism cannot read")),
+        Err(err) => return Err(err.context("key4.db is in a format Caliburn cannot read")),
     }
     let mut stmt = db.conn.prepare("SELECT a11 FROM nssPrivate WHERE a11 IS NOT NULL")?;
     let wrapped: Vec<Vec<u8>> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;

@@ -1,4 +1,4 @@
-//! `prism://<page>/api/<call>`: what Prism's own pages can ask for.
+//! `caliburn://<page>/api/<call>`: what Caliburn's own pages can ask for.
 //!
 //! Runs on a worker thread; the caller was already checked (see `cef_engine::pages`).
 
@@ -13,7 +13,7 @@ use zeroize::Zeroize;
 
 use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, passwords, scripts};
 use crate::adblock::LISTS;
-use crate::cef_engine::{certs, nss, pages::Response, runtime, widevine};
+use crate::cef_engine::{certs, insecure, nss, pages::Response, widevine};
 use crate::config::{self, SEARCH_ENGINES};
 use crate::extensions::catalog::CATALOG;
 use crate::extensions::userscripts::meta::Kind;
@@ -26,8 +26,42 @@ use crate::system::{desktop, updater};
 use crate::vault::Locked;
 use crate::vault::auth::Refused;
 
-pub fn answer(call: &str, body: &[u8]) -> Response {
-    match handle(call, &Body::parse(body).0) {
+/// The calls each page needs, and no others.
+fn may_call(page: &str, call: &str, body: &Value) -> bool {
+    let calls: &[&str] = match page {
+        "newtab" => &["newtab", "newtab/act"],
+        "certerror" => &["certerror", "certerror/continue"],
+        "insecure" => &["insecure/continue"],
+        "history" => &["history", "history/delete", "settings/clear"],
+        "bookmarks" => &["bookmarks", "bookmarks/save", "bookmarks/delete"],
+        "downloads" => &["downloads", "downloads/act", "downloads/clear"],
+        "extensions" => &["extensions", "extensions/act", "scripts/act", "scripts/save", "scripts/source"],
+        "reader" => &["reader"],
+        "welcome" => &["settings", "settings/default-browser", "import/sources", "import/run"],
+        "passwords" => &[
+            "open", "passwords", "passwords/settings", "passwords/copy-username", "passwords/add", "passwords/lock", "passwords/reveal",
+            "passwords/copy", "passwords/edit", "passwords/save", "passwords/delete",
+        ],
+        // Not the passwords themselves: those have a page of their own.
+        "settings" => {
+            return ["settings", "apps", "backup", "certificates", "import", "profiles", "sites"].contains(&call.split('/').next().unwrap_or_default())
+                || ["open", "passwords", "passwords/manage", "passwords/master", "passwords/settings"].contains(&call);
+        }
+        _ => &[],
+    };
+    // Two pages keep a few settings of their own.
+    let own_settings = call == "settings/change"
+        && matches!(page, "reader" | "extensions")
+        && body.as_object().is_some_and(|sections| !sections.is_empty() && sections.keys().all(|section| section == page));
+    calls.contains(&call) || own_settings
+}
+
+pub fn answer(page: &str, call: &str, body: &[u8]) -> Response {
+    let body = Body::parse(body);
+    if !may_call(page, call, &body.0) {
+        return Response::error(403, "This page may not do that.");
+    }
+    match handle(call, &body.0) {
         Ok(value) => Response::json(&value),
         Err(err) if err.is::<Locked>() => Response::error(423, "Your passwords are locked."),
         Err(err) if let Some(refused) = err.downcast_ref::<Refused>().copied() => {
@@ -98,13 +132,23 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         },
         "certerror/continue" => match certs::allow(id(body)? as u64, text(body, "url")) {
             Some(url) => Ok(json!({ "url": url })),
-            None => bail!("Prism cannot continue to this site."),
+            None => bail!("Caliburn cannot continue to this site."),
         },
+
+        // ---------------- Sites without encryption ----------------
+        "insecure/continue" => {
+            let url = text(body, "url");
+            if !insecure::is_plain(url) {
+                bail!("Caliburn cannot continue to this address.");
+            }
+            services.sites.allow_http(url);
+            Ok(json!({ "url": url }))
+        }
 
         // ---------------- General ----------------
         "open" => {
             let (url, active) = (text(body, "url").to_string(), body["background"] != true);
-            if !["http://", "https://", "prism://"].iter().any(|s| url.starts_with(s)) {
+            if !["http://", "https://", "caliburn://"].iter().any(|s| url.starts_with(s)) {
                 bail!("This address cannot be opened.");
             }
             on_ui_thread(move |app| app.open_tab(&url, active));
@@ -252,7 +296,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 passwords::require_once(body)?;
             }
             let profile = services.profile();
-            let name = format!("{}.prism-backup", crate::downloads::safe_name(&profile.name));
+            let name = format!("{}.caliburn-backup", crate::downloads::safe_name(&profile.name));
             let file = wait(rfd::AsyncFileDialog::new().set_title("Export profile").set_file_name(name).save_file());
             let Some(file) = file else { return Ok(json!({ "canceled": true })) };
             backup::export(&profile, &services.dir, &db(), &services.vault, password, file.path())?;
@@ -260,7 +304,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         }
         "backup/import" => {
             let file =
-                wait(rfd::AsyncFileDialog::new().set_title("Import profile").add_filter("Prism backup", &["prism-backup"]).pick_file());
+                wait(rfd::AsyncFileDialog::new().set_title("Import profile").add_filter("Caliburn backup", &["caliburn-backup"]).pick_file());
             let Some(file) = file else { return Ok(json!({ "canceled": true })) };
             let profile = backup::import(&services.profiles, text(body, "password"), &std::fs::read(file.path())?)?;
             on_every_window(App::refresh_profile);
@@ -274,7 +318,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             if app.profile == services.profile_id {
                 on_ui_thread(move |_| open_app_window(&app.url));
             } else {
-                let exe = updater::current_exe_path().context("cannot find the Prism executable")?;
+                let exe = updater::current_exe_path().context("cannot find the Caliburn executable")?;
                 std::process::Command::new(exe)
                     .args([format!("--app={}", app.url), format!("--profile={}", app.profile)])
                     .stdin(std::process::Stdio::null())
@@ -437,35 +481,6 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             Ok(json!({ "id": id }))
         }
 
-        // ---------------- Chromium runtime with H.264 and AAC ----------------
-        "runtime" => Ok(serde_json::to_value(runtime::status())?),
-        "runtime/check" => {
-            let manifest = wait(runtime::fetch_manifest(runtime::MANIFEST_URL))
-                .inspect_err(|err| eprintln!("prism: could not look for the H.264/AAC runtime: {err:#}"))?;
-            Ok(json!({ "version": manifest.cef_version, "size": manifest.size_bytes }))
-        }
-        "runtime/install" => {
-            runtime::begin_install(services.runtime.handle())?;
-            Ok(serde_json::to_value(runtime::status())?)
-        }
-        "runtime/cancel" => {
-            runtime::cancel_install();
-            done
-        }
-        "runtime/enable" => {
-            runtime::set_enabled(body["on"] == true)?;
-            Ok(serde_json::to_value(runtime::status())?)
-        }
-        "runtime/remove" => {
-            runtime::remove()?;
-            Ok(serde_json::to_value(runtime::status())?)
-        }
-        "runtime/restart" => {
-            runtime::request_restart();
-            on_every_window(|app| app.quit());
-            done
-        }
-
         // ---------------- Reader ----------------
         "reader" => Ok(serde_json::to_value(&services.config().reader)?),
         _ => Err(anyhow!("unknown call {call:?}")),
@@ -488,7 +503,6 @@ fn settings() -> Result<Value> {
         "chromium": format!("{}.{}.{}", cef::sys::CHROME_VERSION_MAJOR, cef::sys::CHROME_VERSION_MINOR, cef::sys::CHROME_VERSION_BUILD),
         "data": services.dir,
         "widevine": widevine_status(&config.engine.widevine_path),
-        "runtime": runtime::status(),
     }))
 }
 
@@ -629,6 +643,56 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every call in the pages' own sources, and nothing that would let one page act for another.
+    #[test]
+    fn pages_can_do_their_own_work_and_no_more() {
+        let calls = |source: &str| -> Vec<String> {
+            let pattern = regex::Regex::new(r#"\b(?:api|guarded|call)\((?:"([a-z/-]+)")"#).unwrap();
+            pattern.captures_iter(source).map(|c| c[1].to_string()).collect()
+        };
+        let import = calls(include_str!("../../ui/pages/import.js"));
+        let pages = [
+            ("settings", include_str!("../../ui/pages/settings.js")),
+            ("history", include_str!("../../ui/pages/history.js")),
+            ("bookmarks", include_str!("../../ui/pages/bookmarks.js")),
+            ("passwords", include_str!("../../ui/pages/passwords.js")),
+            ("downloads", include_str!("../../ui/pages/downloads.js")),
+            ("extensions", include_str!("../../ui/pages/extensions.js")),
+            ("welcome", include_str!("../../ui/pages/welcome.js")),
+            ("reader", include_str!("../../ui/pages/reader.js")),
+            ("certerror", include_str!("../../ui/pages/certerror.js")),
+            ("insecure", include_str!("../../ui/pages/insecure.js")),
+            ("newtab", include_str!("../../ui/pages/newtab.js")),
+        ];
+        let asks = regex::Regex::new(r#"\bask\("([a-z-]+)""#).unwrap();
+        for (page, source) in pages {
+            let mut wanted = calls(source);
+            assert!(!wanted.is_empty(), "{page}");
+            if page == "passwords" {
+                wanted.extend(asks.captures_iter(source).map(|c| format!("passwords/{}", &c[1])));
+            }
+            if source.contains("/import.js") {
+                wanted.extend(import.clone());
+            }
+            for call in wanted {
+                // The start of a call whose rest is in `asks`.
+                if call.ends_with('/') {
+                    continue;
+                }
+                assert!(may_call(page, &call, &json!({ page: {} })), "{page} calls {call}");
+            }
+        }
+        for page in ["newtab", "reader", "certerror", "insecure", "history", "bookmarks", "downloads", "extensions", "welcome", "settings", "nowhere"] {
+            for call in ["passwords/reveal", "passwords/copy", "passwords/edit"] {
+                assert!(!may_call(page, call, &Value::Null), "{page} must not reach {call}");
+            }
+        }
+        assert!(!may_call("reader", "settings/change", &json!({ "privacy": { "https_upgrade": false } })));
+        assert!(!may_call("extensions", "settings/change", &json!({ "extensions": {}, "privacy": {} })));
+        assert!(!may_call("reader", "settings/change", &json!({})));
+        assert!(!may_call("newtab", "settings", &Value::Null));
+    }
 
     #[test]
     fn a_password_that_was_sent_is_wiped() {

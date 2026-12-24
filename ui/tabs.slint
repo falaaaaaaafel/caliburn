@@ -7,13 +7,13 @@ export component SiteIcon inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon;
     in property <string> initial;
-    // Prism's own pages.
+    // Caliburn's own pages.
     in property <bool> internal: false;
     // The icon is still being fetched.
     in property <bool> pending: false;
     width: 18px;
     height: 18px;
-    if root.internal: Image { source: @image-url("../assets/icons/prism-48x48.png"); width: 16px; height: 16px; image-fit: contain; }
+    if root.internal: Image { source: @image-url("../assets/icons/caliburn-48x48.png"); width: 16px; height: 16px; image-fit: contain; }
     if !root.internal && root.has-icon: Image { source: root.icon; width: 16px; height: 16px; image-fit: contain; }
     if !root.internal && !root.has-icon && root.pending: Icon { icon: Icons.globe; size: 16px; }
     if !root.internal && !root.has-icon && !root.pending: Rectangle {

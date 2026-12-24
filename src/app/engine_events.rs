@@ -146,7 +146,7 @@ impl App {
             }
             EngineEvent::OpenTab { opener, url, foreground } => self.open_tab_from(opener, &url, foreground),
             EngineEvent::InstallScript { url } => self.install_script(&url),
-            EngineEvent::OpenExternal { url, .. } => self.ask_external(&url),
+            EngineEvent::OpenExternal { view, url } => self.ask_external(view, &url),
             EngineEvent::Ime { view, x, y, width, height } => {
                 if self.keyboard_view().is_some_and(|v| v.id == view) {
                     self.place_input_method(x, y, width, height);
@@ -210,13 +210,14 @@ impl App {
             if services::host_of(&before) != services::host_of(url) {
                 t.title.clear();
                 t.blocked_popup = None;
-                t.certificate = None;
             }
             if before != url {
                 t.readable = false;
             }
             if tab_icons::origin_of(&before) != tab_icons::origin_of(url) {
                 t.manifest = false;
+                // Another port is another server, with a certificate of its own.
+                t.certificate = None;
             }
         }) else {
             return;
@@ -261,7 +262,7 @@ impl App {
         if let Some((x, y)) = scroll {
             v.eval_isolated(format!("scrollTo({x}, {y})"), |_| {});
         }
-        if url.starts_with("prism://certerror/") {
+        if url.starts_with("caliburn://certerror/") {
             self.refused_certificate(id, url);
         } else {
             self.read_certificate(&v, id);
@@ -282,7 +283,7 @@ impl App {
         // Reader mode is offered when the page has an article; content may still be arriving.
         if is_web(url) {
             later(Duration::from_millis(700), move |_| {
-                v.eval_isolated("!!(globalThis.__prism && globalThis.__prism.article())".into(), move |found| {
+                v.eval_isolated("!!(globalThis.__caliburn && globalThis.__caliburn.article())".into(), move |found| {
                     let readable = found == Some(serde_json::Value::Bool(true));
                     on_view(view, move |app| {
                         app.tab_of(view, |t| t.readable = readable);
@@ -308,7 +309,7 @@ impl App {
             on_view(page, move |app| {
                 if let Some(tab) = app.strip.borrow_mut().get_mut(id) {
                     // The cancelled load of a refused site ends after its warning page has begun.
-                    if !tab.url.starts_with("prism://certerror/") {
+                    if !tab.url.starts_with("caliburn://certerror/") {
                         tab.certificate = certificate;
                     }
                 }
@@ -330,7 +331,7 @@ impl App {
 
     /// Shared textures do not work here: open every page again without them.
     fn use_software_frames(&self) {
-        eprintln!("prism: GPU frame sharing is not available here; pages are drawn from memory");
+        eprintln!("caliburn: GPU frame sharing is not available here; pages are drawn from memory");
         let views: Vec<View> = self.strip.borrow_mut().tabs.iter_mut().filter_map(|t| t.view.take()).collect();
         for view in views {
             self.forget_view(view.id);

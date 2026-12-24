@@ -5,7 +5,7 @@
 //! round. Everything CEF reports reaches the UI through [`emit`]; everything
 //! the UI asks of CEF goes through [`on_ui`].
 //!
-//! One Prism process serves one profile: its `root_cache_path` is the
+//! One Caliburn process serves one profile: its `root_cache_path` is the
 //! profile's own folder, so cookies, cache, extensions and crashes of two
 //! profiles never meet, and both can be open at the same time.
 
@@ -17,10 +17,10 @@ pub mod cookies;
 pub mod drag;
 pub mod history;
 pub mod input;
+pub mod insecure;
 pub mod nss;
 pub mod pages;
 pub mod pipe;
-pub mod runtime;
 pub mod surface;
 pub mod view;
 pub mod widevine;
@@ -59,7 +59,10 @@ pub fn is_subprocess() -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct Launch {
     pub hardware: bool,
-    pub sandbox: bool,
+    /// There is an extension to run. Without one, the DevTools connection that loads them does not exist.
+    pub extensions: bool,
+    /// Keep the key of Chromium's cookies in the desktop's keyring.
+    pub keyring: bool,
     pub user_agent: Option<String>,
     /// The user's `WidevineCdm` folder; empty to search for one.
     pub widevine: String,
@@ -92,19 +95,25 @@ fn intel_render_node(drm: &Path) -> Option<String> {
 
 fn switches(launch: &Launch) -> Switches {
     let mut list = vec![
-        // Prism's own in-process DevTools pipe: the only way to load extensions at run time.
-        ("remote-debugging-pipe", None),
-        ("enable-unsafe-extension-debugging", None),
         // The pipe makes Chromium claim it is driven by automation. It is not: a person is browsing.
         // CEF 158's FedCM account chooser dereferences a missing Chrome window
         // in windowless Alloy tabs. Keep sites on their normal sign-in fallback.
         ("disable-blink-features", Some("AutomationControlled,FedCm")),
         ("no-default-browser-check", None),
         ("no-first-run", None),
-        // Prism has its own MPRIS player and its own pop-up and translate UI.
+        // Caliburn has its own MPRIS player and its own pop-up and translate UI.
+        // The process that talks to every server is the next thing to attack after the page's own.
+        // Chromium for Linux leaves it without a sandbox unless told otherwise.
+        ("enable-features", Some("NetworkServiceSandbox")),
         ("disable-features", Some("HardwareMediaKeyHandling,Translate,GlobalMediaControls")),
-        ("password-store", Some("basic")),
+        // "basic" encrypts cookies with a key that is in Chromium's source code: no protection at all.
+        ("password-store", Some(if launch.keyring { "gnome-libsecret" } else { "basic" })),
     ];
+    if launch.extensions {
+        // Caliburn's own in-process DevTools pipe: the only way to load extensions at run time.
+        list.push(("remote-debugging-pipe", None));
+        list.push(("enable-unsafe-extension-debugging", None));
+    }
     let x11 = launch.hardware && std::env::var_os("DISPLAY").is_some();
     if x11 {
         // The only combination in which Chromium can export its frames as dmabufs on Linux.
@@ -128,7 +137,7 @@ fn switches(launch: &Launch) -> Switches {
 }
 
 wrap_app! {
-    struct PrismApp {
+    struct CaliburnApp {
         switches: Option<Arc<Switches>>,
     }
 
@@ -147,7 +156,7 @@ wrap_app! {
             }
         }
 
-        // Runs in every process, so renderers treat prism:// as a secure, isolated origin.
+        // Runs in every process, so renderers treat caliburn:// as a secure, isolated origin.
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             let Some(registrar) = registrar else { return };
             let options = |list: &[SchemeOptions]| list.iter().fold(0, |acc, o| acc | *o.as_ref() as i32);
@@ -168,22 +177,22 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            self.switches.as_ref().map(|s| PrismProcess::new(s.render_node.is_some()))
+            self.switches.as_ref().map(|s| CaliburnProcess::new(s.render_node.is_some()))
         }
     }
 }
 
 wrap_browser_process_handler! {
-    struct PrismProcess { intel_video: bool, }
+    struct CaliburnProcess { intel_video: bool, }
 
     impl BrowserProcessHandler {
         // Linux can fork the GPU process from a zygote. Let libva choose the
-        // driver for the Intel node in either case, without changing Prism's environment.
+        // driver for the Intel node in either case, without changing Caliburn's environment.
         fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
             if self.intel_video && let Some(line) = command_line
                 && matches!(text(line.switch_value(Some(&"type".into()))).as_str(), "zygote" | "gpu-process")
             {
-                line.append_switch(Some(&"prism-intel-video".into()));
+                line.append_switch(Some(&"caliburn-intel-video".into()));
             }
         }
 
@@ -193,7 +202,7 @@ wrap_browser_process_handler! {
             READY.1.notify_all();
         }
 
-        // Another `prism` was started for this profile: open its address here.
+        // Another `caliburn` was started for this profile: open its address here.
         fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _directory: Option<&CefString>) -> i32 {
             let mut args = CefStringList::default();
             let mut app = String::new();
@@ -211,7 +220,7 @@ wrap_browser_process_handler! {
 /// Run a Chromium child process to completion if this is one.
 /// Must be the first thing `main` does: no threads, no files, no CLI parsing.
 pub fn run_subprocess() -> Option<i32> {
-    if std::env::args().any(|arg| arg == "--prism-intel-video") && std::env::var("LIBVA_DRIVER_NAME").as_deref() == Ok("nvidia") {
+    if std::env::args().any(|arg| arg == "--caliburn-intel-video") && std::env::var("LIBVA_DRIVER_NAME").as_deref() == Ok("nvidia") {
         // SAFETY: single-threaded child entry, before any CEF calls or worker threads.
         unsafe { std::env::remove_var("LIBVA_DRIVER_NAME") };
     }
@@ -220,12 +229,12 @@ pub fn run_subprocess() -> Option<i32> {
         return None;
     }
     let args = args::Args::new();
-    Some(execute_process(Some(args.as_main_args()), Some(&mut PrismApp::new(None)), std::ptr::null_mut()))
+    Some(execute_process(Some(args.as_main_args()), Some(&mut CaliburnApp::new(None)), std::ptr::null_mut()))
 }
 
-/// Whether Chromium's namespace sandbox can work here. Some distributions
-/// forbid unprivileged user namespaces; without the setuid helper Chromium
-/// would abort at start.
+/// Whether Chromium's namespace sandbox can work here. Some systems forbid
+/// unprivileged user namespaces. Caliburn does not start there (see `main`):
+/// it has no way to open pages without the sandbox, on purpose.
 pub fn sandbox_available() -> bool {
     // SAFETY: the child only calls async-signal-safe functions and exits.
     unsafe {
@@ -242,7 +251,7 @@ pub fn sandbox_available() -> bool {
 
 pub enum Started {
     Running,
-    /// Another Prism owns this profile and took over the request.
+    /// Another Caliburn owns this profile and took over the request.
     HandedOver,
 }
 
@@ -254,12 +263,13 @@ pub fn reserve_pipe() -> Result<()> {
 /// Start Chromium for the profile stored in `cache_root`.
 pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
     std::fs::create_dir_all(cache_root)?;
-    pipe::open()?;
+    if launch.extensions { pipe::open()? } else { pipe::close() }
     widevine::register(&launch.widevine, cache_root);
     let args = args::Args::new();
     let root = cache_root.to_string_lossy();
     let settings = Settings {
-        no_sandbox: i32::from(!launch.sandbox),
+        // Never anything else: without the sandbox a hole in Chromium is a hole in the whole account.
+        no_sandbox: 0,
         multi_threaded_message_loop: 1,
         windowless_rendering_enabled: 1,
         persist_session_cookies: 1,
@@ -271,7 +281,7 @@ pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
         background_color: 0xffff_ffff,
         ..Default::default()
     };
-    let mut app = PrismApp::new(Some(Arc::new(switches(launch))));
+    let mut app = CaliburnApp::new(Some(Arc::new(switches(launch))));
     if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
         // CEF forwards our arguments to a running instance and reports "normal exit".
         if get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32 {

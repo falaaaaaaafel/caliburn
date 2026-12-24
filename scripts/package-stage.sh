@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Stage a release build of Prism into an FHS tree that every package format is cut from.
+# Stage a release build of Caliburn into an FHS tree that every package format is cut from.
 #
 #   scripts/package-stage.sh <stage-dir>
 #
 # Layout produced:
-#   usr/lib/prism/            prism + the complete CEF runtime (libcef.so, *.pak, icudtl.dat, locales/ ...)
-#   usr/bin/prism             symlink to ../lib/prism/prism (the binary resolves $ORIGIN through it)
-#   usr/share/applications/   prism.desktop
+#   usr/lib/caliburn/            caliburn + the complete CEF runtime (libcef.so, *.pak, icudtl.dat, locales/ ...)
+#   usr/bin/caliburn             symlink to ../lib/caliburn/caliburn (the binary resolves $ORIGIN through it)
+#   usr/share/applications/   caliburn.desktop
 #   usr/share/icons/hicolor/  32..512 PNGs and the scalable SVG
 #   usr/share/polkit-1/actions/  the action behind "unlock your saved passwords"
-#   usr/share/licenses/prism/ LICENSE
-#   usr/share/doc/prism/      README.md, CEF-CREDITS.html
+#   usr/share/licenses/caliburn/ LICENSE
+#   usr/share/doc/caliburn/      README.md, CEF-CREDITS.html
 #
 # Environment:
-#   PRISM_BIN   binary to ship                 (default: target/release/prism)
+#   CALIBURN_BIN   binary to ship                 (default: target/release/caliburn)
 #   CEF_DIR     CEF distribution to bundle     (default: found under $CEF_PATH, default target/cef)
 #   STRIP_CEF   1 = strip libcef.so, 0 = keep  (default: 1; shrinks it from ~1.5 GB to ~285 MB)
 set -euo pipefail
@@ -24,7 +24,7 @@ if [[ $# -ne 1 ]]; then
 fi
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 stage=$1
-bin=${PRISM_BIN:-$root/target/release/prism}
+bin=${CALIBURN_BIN:-$root/target/release/caliburn}
 strip_cef=${STRIP_CEF:-1}
 
 [[ -x $bin ]] || { echo "error: $bin not found; run 'cargo build --release' first" >&2; exit 1; }
@@ -50,15 +50,16 @@ cef=$(find_cef) || { echo "error: no CEF distribution found (set CEF_DIR or CEF_
 echo "==> bundling CEF from $cef"
 
 rm -rf "$stage"
-lib=$stage/usr/lib/prism
-install -d "$lib" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/licenses/prism" "$stage/usr/share/doc/prism"
+lib=$stage/usr/lib/caliburn
+install -d "$lib" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/licenses/caliburn" "$stage/usr/share/doc/caliburn"
 
-install -m 755 "$bin" "$lib/prism"
-ln -s ../lib/prism/prism "$stage/usr/bin/prism"
+install -m 755 "$bin" "$lib/caliburn"
+ln -s ../lib/caliburn/caliburn "$stage/usr/bin/caliburn"
 
 # --- CEF runtime -----------------------------------------------------------------------------
 # Everything Chromium loads at run time. Headers, CMake files, the wrapper sources and the
-# setuid chrome-sandbox are left out: Prism falls back to the user-namespace sandbox itself.
+# setuid chrome-sandbox are left out: Caliburn uses the user-namespace sandbox, and does not
+# start where that one cannot run.
 shopt -s nullglob
 runtime=()
 for f in "$cef"/*.so "$cef"/*.so.* "$cef"/*.pak "$cef"/*.bin "$cef"/*.dat "$cef"/*.json; do
@@ -77,7 +78,7 @@ done
 [[ -d $cef/locales ]] || { echo "error: $cef/locales is missing" >&2; exit 1; }
 install -d "$lib/locales"
 install -m 644 "$cef"/locales/* "$lib/locales/"
-[[ -f $cef/CREDITS.html ]] && install -m 644 "$cef/CREDITS.html" "$stage/usr/share/doc/prism/CEF-CREDITS.html"
+[[ -f $cef/CREDITS.html ]] && install -m 644 "$cef/CREDITS.html" "$stage/usr/share/doc/caliburn/CEF-CREDITS.html"
 
 for required in libcef.so icudtl.dat resources.pak v8_context_snapshot.bin; do
     [[ -f $lib/$required ]] || { echo "error: CEF runtime file $required is missing from $cef" >&2; exit 1; }
@@ -91,16 +92,16 @@ if [[ $strip_cef == 1 ]]; then
 fi
 
 # --- desktop integration ---------------------------------------------------------------------
-install -m 644 "$root/assets/prism.desktop" "$stage/usr/share/applications/prism.desktop"
+install -m 644 "$root/assets/caliburn.desktop" "$stage/usr/share/applications/caliburn.desktop"
 for size in 32 48 64 128 256 512; do
-    install -Dm 644 "$root/assets/icons/prism-${size}x${size}.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/prism.png"
+    install -Dm 644 "$root/assets/icons/caliburn-${size}x${size}.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/caliburn.png"
 done
-install -Dm 644 "$root/assets/icons/prism.svg" "$stage/usr/share/icons/hicolor/scalable/apps/prism.svg"
+install -Dm 644 "$root/assets/icons/caliburn.svg" "$stage/usr/share/icons/hicolor/scalable/apps/caliburn.svg"
 
 # Lets Polkit ask for the user's password before saved passwords are shown (src/system/polkit.rs).
-install -Dm 644 "$root/packaging/io.github.egehansimarikk.prism.policy" "$stage/usr/share/polkit-1/actions/io.github.egehansimarikk.prism.policy"
+install -Dm 644 "$root/packaging/io.github.falaaaaaaafel.caliburn.policy" "$stage/usr/share/polkit-1/actions/io.github.falaaaaaaafel.caliburn.policy"
 
-install -m 644 "$root/LICENSE" "$stage/usr/share/licenses/prism/LICENSE"
-install -m 644 "$root/README.md" "$stage/usr/share/doc/prism/README.md"
+install -m 644 "$root/LICENSE" "$stage/usr/share/licenses/caliburn/LICENSE"
+install -m 644 "$root/README.md" "$stage/usr/share/doc/caliburn/README.md"
 
 du -sh "$stage" | sed 's/^/==> staged: /'

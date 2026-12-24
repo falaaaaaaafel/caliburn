@@ -34,8 +34,8 @@ pub struct Services {
     pub extensions: Manager,
     pub downloads: Downloads,
     pub media: Media,
-    /// Proves that a `prism://…/api/` call comes from a page Prism served.
-    pub token: String,
+    /// What the tokens of Caliburn's own pages are made from (see `cef_engine::pages`).
+    pub secret: String,
 }
 
 static SERVICES: OnceLock<Services> = OnceLock::new();
@@ -50,19 +50,19 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
     if profile.id == crate::profiles::DEFAULT_ID
         && let Err(err) = crate::profiles::adopt_legacy_data(&crate::profiles::data_root(), &dir)
     {
-        eprintln!("prism: data of an older version was not taken over: {err:#}");
+        eprintln!("caliburn: data of an older version was not taken over: {err:#}");
     }
-    let db = Database::open(&dir.join("prism.db"))?;
+    let db = Database::open(&dir.join("caliburn.db"))?;
     let config = match db.setting(CONFIG_KEY)? {
         Some(json) => Config::from_json(&json),
         None => dirs::config_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("prism").join("config.toml")).ok())
+            .and_then(|d| std::fs::read_to_string(d.join("caliburn").join("config.toml")).ok())
             .filter(|_| profile.id == crate::profiles::DEFAULT_ID)
             .map(|text| Config::from_legacy_toml(&text))
             .unwrap_or_default(),
     };
     if let Err(err) = db.seed_default_pins() {
-        eprintln!("prism: the default shortcuts were not added: {err:#}");
+        eprintln!("caliburn: the default shortcuts were not added: {err:#}");
     }
     let blocked = db.setting(BLOCKED_KEY)?.and_then(|n| n.parse().ok()).unwrap_or(0);
     let services = Services {
@@ -76,7 +76,7 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
         extensions: Manager::new(dir.join("extensions")),
         downloads: Downloads::new(config.downloads.max_active),
         media: Media::default(),
-        token: crate::vault::random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
+        secret: crate::vault::random::<32>()?.iter().map(|b| format!("{b:02x}")).collect(),
         config: RwLock::new(Arc::new(config)),
         db: Mutex::new(db),
         profiles,
@@ -124,11 +124,13 @@ impl Services {
             let privacy = new.privacy.clone();
             self.runtime.spawn_blocking(move || {
                 if let Err(err) = self.adblock.rebuild(&privacy) {
-                    eprintln!("prism: the filter lists could not be rebuilt: {err:#}");
+                    eprintln!("caliburn: the filter lists could not be rebuilt: {err:#}");
                 }
             });
         }
-        if old.privacy.block_third_party_cookies != new.privacy.block_third_party_cookies {
+        if old.privacy.block_third_party_cookies != new.privacy.block_third_party_cookies
+            || old.privacy.strict_unknown_sites != new.privacy.strict_unknown_sites
+        {
             self.sites.apply_global(&new);
         }
         if old.downloads.max_active != new.downloads.max_active {
@@ -168,7 +170,7 @@ impl Services {
         self.runtime.spawn(async move {
             let build = move || {
                 if let Err(err) = self.adblock.rebuild(&self.config().privacy) {
-                    eprintln!("prism: ad blocking is off, the filter lists cannot be read: {err:#}");
+                    eprintln!("caliburn: ad blocking is off, the filter lists cannot be read: {err:#}");
                 }
             };
             let _ = tokio::task::spawn_blocking(build).await;
@@ -177,7 +179,7 @@ impl Services {
                 match self.adblock.update(false).await {
                     Ok(true) => drop(tokio::task::spawn_blocking(build).await),
                     Ok(false) => {}
-                    Err(err) => eprintln!("prism: the filter lists were not updated: {err:#}"),
+                    Err(err) => eprintln!("caliburn: the filter lists were not updated: {err:#}"),
                 }
                 if self.config().extensions.auto_update {
                     self.extensions.update_all().await;

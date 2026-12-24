@@ -1,6 +1,6 @@
 //! Userscript and user-style registry and per-script storage (`GM_setValue`)
-//! in `prism.db`. The sources themselves live in
-//! `~/.local/share/prism/extensions/` (see `browser::extensions::store`).
+//! in `caliburn.db`. The sources themselves live in
+//! `~/.local/share/caliburn/extensions/` (see `browser::extensions::store`).
 
 use rusqlite::params;
 

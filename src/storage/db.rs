@@ -144,7 +144,7 @@ pub fn make_private(path: &Path) {
         if found.permissions().mode() & 0o077 != 0
             && let Err(err) = std::fs::set_permissions(&file, Permissions::from_mode(0o600))
         {
-            eprintln!("prism: other users may be able to read {}: {err}", file.display());
+            eprintln!("caliburn: other users may be able to read {}: {err}", file.display());
         }
     }
 }
@@ -623,8 +623,8 @@ mod tests {
     #[test]
     fn only_the_user_can_read_the_database() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
-        let files = ["prism.db", "prism.db-wal", "prism.db-shm"].map(|name| dir.path().join(name));
+        let path = dir.path().join("caliburn.db");
+        let files = ["caliburn.db", "caliburn.db-wal", "caliburn.db-shm"].map(|name| dir.path().join(name));
         let db = Database::open(&path).unwrap();
         db.add_bookmark("a", "https://a.test/", BOOKMARKS_BAR).unwrap();
         assert_eq!(files.each_ref().map(|f| mode(f)), [0o600; 3], "new");
@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn bookmark_order_survives_reload() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         {
             let db = Database::open(&path).unwrap();
             let ids = filled(&db);
@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn old_bookmarks_keep_their_order() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         Connection::open(&path)
             .unwrap()
             .execute_batch(
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn a_restart_keeps_only_resumable_downloads_in_progress() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         let (kept, lost) = (dir.path().join("kept.bin"), dir.path().join("lost.bin"));
         std::fs::write(crate::downloads::segmented::meta_path(&kept), "{}").unwrap();
         let db = Database::open(&path).unwrap();

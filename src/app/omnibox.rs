@@ -48,7 +48,7 @@ impl App {
         let needle = query.to_lowercase();
         {
             let strip = self.strip.borrow();
-            let open = strip.tabs.iter().filter(|t| t.id != strip.active && !t.url.starts_with("prism://newtab"));
+            let open = strip.tabs.iter().filter(|t| t.id != strip.active && !t.url.starts_with("caliburn://newtab"));
             entries.extend(
                 open.filter(|t| t.title.to_lowercase().contains(&needle) || t.url.to_lowercase().contains(&needle))
                     .take(2)

@@ -4,7 +4,7 @@
 //! (`scripts/<uuid>.user.js`, `styles/<uuid>.user.css`); `@require` and
 //! `@resource` downloads sit next to them, named by their SHA-256. The
 //! registry (order, enabled state, user settings, stored values) lives in
-//! `prism.db`. The files are the truth for the code: editing one by hand and
+//! `caliburn.db`. The files are the truth for the code: editing one by hand and
 //! choosing "Reload from disk" picks up the change.
 
 use std::collections::HashMap;
@@ -166,7 +166,7 @@ fn hex(bytes: &[u8]) -> String {
 impl ExtensionStore {
     pub fn load(db: &Database, dir: PathBuf) -> Self {
         let records = db.list_extensions().unwrap_or_else(|err| {
-            eprintln!("prism: cannot read installed extensions: {err:#}");
+            eprintln!("caliburn: cannot read installed extensions: {err:#}");
             Vec::new()
         });
         let mut store = Self { dir, items: Vec::new() };
@@ -475,7 +475,7 @@ impl ExtensionStore {
             }
         }
         if !sheets.is_empty() {
-            out.push(Injection { source: usercss::applier(&sheets), world: Some("prism-userstyles".into()), channel: None });
+            out.push(Injection { source: usercss::applier(&sheets), world: Some("caliburn-userstyles".into()), channel: None });
         }
         out
     }
@@ -662,12 +662,12 @@ pub fn template(kind: Kind, host: Option<&str>) -> String {
     let host = host.filter(|h| !h.is_empty()).unwrap_or("example.com");
     match kind {
         Kind::Script => format!(
-            "// ==UserScript==\n// @name        New script\n// @namespace   prism.local\n// @version     0.1\n\
+            "// ==UserScript==\n// @name        New script\n// @namespace   caliburn.local\n// @version     0.1\n\
              // @description What this script does\n// @match       https://{host}/*\n// @grant       none\n// ==/UserScript==\n\n\
              (function () {{\n  'use strict';\n  // Your code here.\n}})();\n"
         ),
         Kind::Style => format!(
-            "/* ==UserStyle==\n@name        New style\n@namespace   prism.local\n@version     0.1\n==/UserStyle== */\n\n\
+            "/* ==UserStyle==\n@name        New style\n@namespace   caliburn.local\n@version     0.1\n==/UserStyle== */\n\n\
              @-moz-document domain(\"{host}\") {{\n  /* Your CSS here. */\n}}\n"
         ),
     }
@@ -799,7 +799,7 @@ mod tests {
         db.apply_extension_storage(id, &[("count".into(), "41".into())], &[]).unwrap();
         let running = store.injections(&db, true, true);
         assert!(running[0].source.contains(r#""count":41"#) && running[0].source.contains("function lib(){}"));
-        assert_eq!(running[0].channel, Some((format!("prism-us-{id}"), format!("prismus{id}"))));
+        assert_eq!(running[0].channel, Some((format!("caliburn-us-{id}"), format!("caliburnus{id}"))));
         assert!(store.injections(&db, false, true).is_empty(), "the master switch turns scripts off");
 
         // An update that adds a permission is flagged; installing it without `replace` fails.

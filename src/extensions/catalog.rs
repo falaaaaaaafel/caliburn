@@ -1,4 +1,4 @@
-//! The extensions offered in `prism://extensions`. Everything else in the
+//! The extensions offered in `caliburn://extensions`. Everything else in the
 //! Chrome Web Store installs from the store's own page.
 
 use serde::Serialize;
@@ -24,7 +24,7 @@ pub const CATALOG: [Item; 16] = [
     item("eimadpbcbfnmbkopoojfekhnkhdbieeh", "Dark Reader", "Appearance", "A dark theme for every website"),
     item("clngdbkpkpeebahjckkjfobafhncgmne", "Stylus", "Appearance", "Install and write themes for websites"),
     item("dhdgffkkebhmkfjojejmpbldmpobfkfo", "Tampermonkey", "Tools", "The best-known userscript manager"),
-    item("ddkjiahejlhfcafbddmgiahcphecmpfh", "uBlock Origin Lite", "Privacy", "Extra content blocking besides Prism's own"),
+    item("ddkjiahejlhfcafbddmgiahcphecmpfh", "uBlock Origin Lite", "Privacy", "Extra content blocking besides Caliburn's own"),
     item("pkehgijcmpdhfbdbbnkijodmdjhbjlgp", "Privacy Badger", "Privacy", "Learns to block invisible trackers"),
     item("aapbdbdomjkkjkaonfhkkikfgjllcleb", "Google Translate", "Language", "Translates selected text and whole pages"),
     item("oldceeleldhonbafppcapldpdifcinji", "LanguageTool", "Language", "Checks spelling and grammar while you type"),

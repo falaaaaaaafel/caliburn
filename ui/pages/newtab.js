@@ -1,5 +1,5 @@
 (function () {
-  var token = document.querySelector('meta[name="prism-token"]').content;
+  var token = document.querySelector('meta[name="caliburn-token"]').content;
   var template = "", look = null, wallpaper = null, sites = null, weather = null;
   var THEMES = [
     ["default", "Default Surface"], ["oled_black", "OLED Black"], ["tonal_gradient", "Tonal Gradient"],
@@ -11,9 +11,9 @@
   var tilesEl = $("tiles"), menu = $("tilemenu"), dialog = $("dialog");
 
   async function call(path, body) {
-    var answer = await fetch("/api/" + path, { method: "POST", headers: { "X-Prism-Token": token }, body: JSON.stringify(body || {}) });
+    var answer = await fetch("/api/" + path, { method: "POST", headers: { "X-Caliburn-Token": token }, body: JSON.stringify(body || {}) });
     var value = await answer.json();
-    if (!answer.ok) throw new Error(value.error || "Prism did not answer.");
+    if (!answer.ok) throw new Error(value.error || "Caliburn did not answer.");
     return value;
   }
   function send(msg) {
@@ -23,7 +23,7 @@
       if (channel) channel.postMessage("changed");
     }, function (e) { notice(e.message); refresh(); });
   }
-  var channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("prism-newtab") : null;
+  var channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("caliburn-newtab") : null;
   if (channel) channel.onmessage = function () { if (!body.classList.contains("dialog-open")) refresh(); };
   var noticeTimer = 0;
   function notice(text) {
@@ -338,7 +338,7 @@
     else if (body.classList.contains("sheet-open")) openSheet(false);
   });
 
-  // ---- Prism's answer ----
+  // ---- Caliburn's answer ----
   var retries = 0, timer = 0;
   function apply(data) {
     template = data.template;

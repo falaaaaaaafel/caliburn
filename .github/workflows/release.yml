@@ -41,10 +41,10 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml"
             exit 1
           fi
-          echo "Packaging Prism $version"
+          echo "Packaging Caliburn $version"
 
       - name: Lint packaging scripts
-        run: shellcheck scripts/*.sh packaging/portable/*.sh packaging/prism.install
+        run: shellcheck scripts/*.sh packaging/portable/*.sh packaging/caliburn.install
 
       - name: Install build dependencies
         run: |
@@ -90,21 +90,21 @@ jobs:
       - name: Build the Arch package
         run: |
           docker run --rm -v "$PWD:/work" -w /work archlinux:latest \
-            bash scripts/build-arch.sh "dist/prism-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz" \
+            bash scripts/build-arch.sh "dist/caliburn-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz" \
               "${{ steps.version.outputs.version }}" /work/dist
           sudo chown -R "$(id -u):$(id -g)" dist
 
       - name: Checksums
         working-directory: dist
         run: |
-          rm -rf .prism-*
+          rm -rf .caliburn-*
           sha256sum -- *.tar.gz *.deb *.rpm *.pkg.tar.zst PKGBUILD >SHA256SUMS.txt
           cat SHA256SUMS.txt
           ls -lh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: prism-linux-packages
+          name: caliburn-linux-packages
           path: dist/*
           if-no-files-found: error
           retention-days: 14
@@ -124,7 +124,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: prism-linux-packages
+          name: caliburn-linux-packages
           path: dist
 
       - name: Write release notes header
@@ -134,7 +134,7 @@ jobs:
         run: |
           version=${TAG#v}
           cat >notes.md <<NOTES
-          ## Prism ${version}
+          ## Caliburn ${version}
 
           A fast, private, Material You web browser for Linux. Every package bundles the Chromium (CEF) runtime.
 
@@ -142,11 +142,11 @@ jobs:
 
           | Distribution | Package | Command |
           |---|---|---|
-          | Debian, Ubuntu, PikaOS | \`prism_${version}_amd64.deb\` | \`sudo apt install ./prism_${version}_amd64.deb\` |
-          | Fedora, Kōon OS, RHEL | \`prism-${version}-1.x86_64.rpm\` | \`sudo dnf install ./prism-${version}-1.x86_64.rpm\` |
-          | Arch Linux | \`prism-${version}-1-x86_64.pkg.tar.zst\` | \`sudo pacman -U prism-${version}-1-x86_64.pkg.tar.zst\` |
+          | Debian, Ubuntu, PikaOS | \`caliburn_${version}_amd64.deb\` | \`sudo apt install ./caliburn_${version}_amd64.deb\` |
+          | Fedora, Kōon OS, RHEL | \`caliburn-${version}-1.x86_64.rpm\` | \`sudo dnf install ./caliburn-${version}-1.x86_64.rpm\` |
+          | Arch Linux | \`caliburn-${version}-1-x86_64.pkg.tar.zst\` | \`sudo pacman -U caliburn-${version}-1-x86_64.pkg.tar.zst\` |
           | Arch Linux (build it yourself) | \`PKGBUILD\` | \`makepkg -si\` |
-          | Any distribution | \`prism-${version}-linux-x86_64.tar.gz\` | unpack, then run \`./prism\` or \`./install.sh\` |
+          | Any distribution | \`caliburn-${version}-linux-x86_64.tar.gz\` | unpack, then run \`./caliburn\` or \`./install.sh\` |
 
           Verify downloads with \`sha256sum -c --ignore-missing SHA256SUMS.txt\`.
 
@@ -183,9 +183,9 @@ jobs:
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            dist/prism-*-linux-x86_64.tar.gz
-            dist/prism_*_amd64.deb
-            dist/prism-*-1.x86_64.rpm
-            dist/prism-*-1-x86_64.pkg.tar.zst
+            dist/caliburn-*-linux-x86_64.tar.gz
+            dist/caliburn_*_amd64.deb
+            dist/caliburn-*-1.x86_64.rpm
+            dist/caliburn-*-1-x86_64.pkg.tar.zst
             dist/PKGBUILD
             dist/SHA256SUMS.txt

@@ -371,7 +371,7 @@ impl App {
             self.forget_view(view.id);
             view.close();
         }
-        if !tab.url.starts_with("prism://newtab") && tab.url != "about:blank" {
+        if !tab.url.starts_with("caliburn://newtab") && tab.url != "about:blank" {
             let saved = SavedTab { url: tab.url.clone(), title: tab.title.clone(), pinned: tab.pinned, muted: tab.muted, group: tab.group };
             let mut closed = self.closed.borrow_mut();
             closed.push(Closed { tab: saved, index });

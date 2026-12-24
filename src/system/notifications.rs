@@ -1,7 +1,7 @@
 //! Clicks on desktop notifications, seen on the session bus.
 //!
 //! Chromium shows web notifications itself and tells the page about a click, but when the page then
-//! asks for its window, CEF drops the request. Prism carries it out, if a notification was clicked
+//! asks for its window, CEF drops the request. Caliburn carries it out, if a notification was clicked
 //! just now: otherwise any page could push itself to the front. The server announces every click to
 //! everyone, together with the token that lets the clicked application take the focus on Wayland.
 //! Whose notification it was is not said, which is why the page has to ask as well.

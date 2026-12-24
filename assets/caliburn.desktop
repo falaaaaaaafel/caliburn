@@ -1,15 +1,15 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=Prism
+Name=Caliburn
 GenericName=Web Browser
 Comment=A Material You web browser for Linux
-Exec=prism %u
-TryExec=prism
-Icon=prism
+Exec=caliburn %u
+TryExec=caliburn
+Icon=caliburn
 Terminal=false
 StartupNotify=true
-StartupWMClass=prism
+StartupWMClass=caliburn
 Categories=Network;WebBrowser;
 Keywords=web;browser;internet;www;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;

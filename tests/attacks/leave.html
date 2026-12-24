@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Leave</title>
+<p>Tries to become the settings page. If it is refused, this page lives on and says so.</p>
+<script>
+setTimeout(() => { location.href = "caliburn://settings/"; }, 200);
+setTimeout(() => fetch("/report", { method: "POST", body: '{"host":"still here"}' }), 2000);
+</script>

@@ -1,12 +1,12 @@
 [package]
-name = "prism"
-version = "0.1.10"
+name = "caliburn"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, private, Material You web browser for Linux: a Slint interface over an offscreen-rendered Chromium (CEF), with profiles, a built-in content shield and Chrome extension support"
 license = "GPL-3.0-only"
-repository = "https://github.com/egehansimarikk/prism"
-homepage = "https://github.com/egehansimarikk/prism#readme"
+repository = "https://github.com/falaaaaaaafel/caliburn"
+homepage = "https://github.com/falaaaaaaafel/caliburn#readme"
 readme = "README.md"
 keywords = ["browser", "chromium", "cef", "slint", "wayland"]
 categories = ["gui", "web-programming"]
@@ -80,9 +80,9 @@ wayland-backend = { version = "0.3", default-features = false, features = ["clie
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.13", features = ["xfixes"] }
+# Which part of a host name belongs to one owner.
+psl = "2"
 futures-util = { version = "0.3.34", default-features = false }
-zstd = { version = "0.13", default-features = false }
-tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
@@ -90,14 +90,14 @@ tempfile = "3"
 tokio = { version = "1", features = ["net", "io-util"] }
 
 # winit has no drag and drop on Wayland, and KWin only tells the clipboard's data
-# device about drags. See vendor/smithay-clipboard/PRISM.md.
+# device about drags. See vendor/smithay-clipboard/CALIBURN.md.
 [patch.crates-io]
 smithay-clipboard = { path = "vendor/smithay-clipboard" }
 
 [build-dependencies]
 slint-build = "1.19"
 
-# Dependencies are slow at opt-level 0; Prism's own code stays debuggable.
+# Dependencies are slow at opt-level 0; Caliburn's own code stays debuggable.
 [profile.dev.package."*"]
 opt-level = 2
 

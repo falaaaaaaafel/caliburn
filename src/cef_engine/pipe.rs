@@ -1,7 +1,7 @@
 //! The browser-wide DevTools connection.
 //!
 //! `--remote-debugging-pipe` makes Chromium read commands from fd 3 and write
-//! answers to fd 4 of the browser process. Prism *is* that process, so it
+//! answers to fd 4 of the browser process. Caliburn *is* that process, so it
 //! holds both ends: no socket is opened and nothing outside can connect.
 //! It is used for what no CEF API offers any more: loading and removing
 //! extensions while the browser runs.
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ struct Pipe {
 }
 
 static PIPE: OnceLock<Pipe> = OnceLock::new();
+/// Chromium was started without its end.
+static CLOSED: AtomicBool = AtomicBool::new(false);
 
 fn pipe_pair() -> Result<(i32, i32)> {
     let mut fds = [0i32; 2];
@@ -49,7 +51,7 @@ fn pipe_pair() -> Result<(i32, i32)> {
 
 /// Create the pipe and put Chromium's ends on fds 3 and 4. Before `initialize`,
 /// and before anything else (a window, a database) can have taken those numbers:
-/// `dup2` silently replaces whatever file descriptor already has one.
+/// `dup3` silently replaces whatever file descriptor already has one.
 pub fn open() -> Result<()> {
     if PIPE.get().is_some() {
         return Ok(());
@@ -57,10 +59,11 @@ pub fn open() -> Result<()> {
     let (command_read, command_write) = pipe_pair()?;
     let (answer_read, answer_write) = pipe_pair()?;
     // SAFETY: this runs before any thread exists and before 3 and 4 mean anything
-    // to Prism; the raw fds are owned by the `File`s from here on.
+    // to Caliburn; the raw fds are owned by the `File`s from here on.
     unsafe {
-        if libc::dup2(command_read, CHROMIUM_READS) < 0 || libc::dup2(answer_write, CHROMIUM_WRITES) < 0 {
-            bail!("dup2: {}", std::io::Error::last_os_error());
+        // Close-on-exec: a program Caliburn starts (a file manager, a mail program) must not get to talk to Chromium.
+        if libc::dup3(command_read, CHROMIUM_READS, libc::O_CLOEXEC) < 0 || libc::dup3(answer_write, CHROMIUM_WRITES, libc::O_CLOEXEC) < 0 {
+            bail!("dup3: {}", std::io::Error::last_os_error());
         }
         libc::close(command_read);
         libc::close(answer_write);
@@ -77,11 +80,28 @@ pub fn open() -> Result<()> {
     Ok(())
 }
 
+/// No extension is installed, so Chromium starts without the pipe and nothing in this process can be
+/// used to steer it that way. The two numbers go back to the system.
+pub fn close() {
+    CLOSED.store(true, Ordering::Relaxed);
+    if PIPE.get().is_some() {
+        // SAFETY: `open` put the pipe's ends there, and nothing else has used them.
+        unsafe {
+            libc::close(CHROMIUM_READS);
+            libc::close(CHROMIUM_WRITES);
+        }
+    }
+}
+
+pub fn is_closed() -> bool {
+    CLOSED.load(Ordering::Relaxed)
+}
+
 /// Start reading answers.
 pub fn start() {
-    let Some(pipe) = PIPE.get() else { return };
+    let Some(pipe) = PIPE.get().filter(|_| !is_closed()) else { return };
     let Some(rx) = pipe.rx.lock().ok().and_then(|mut rx| rx.take()) else { return };
-    let spawned = std::thread::Builder::new().name("prism-cdp".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("caliburn-cdp".into()).spawn(move || {
         for message in BufReader::new(rx).split(0) {
             let Ok(message) = message else { break };
             let Ok(value) = serde_json::from_slice::<Value>(&message) else { continue };
@@ -92,7 +112,7 @@ pub fn start() {
         }
     });
     if let Err(err) = spawned {
-        eprintln!("prism: cannot start the DevTools reader: {err}");
+        eprintln!("caliburn: cannot start the DevTools reader: {err}");
     }
 }
 
@@ -122,7 +142,7 @@ pub fn call(method: &str, params: Value) -> Result<Value> {
 }
 
 pub fn call_in(session: Option<&str>, method: &str, params: Value) -> Result<Value> {
-    let pipe = PIPE.get().context("the DevTools pipe is not open")?;
+    let pipe = PIPE.get().filter(|_| !is_closed()).context("Restart Caliburn to use extensions.")?;
     let id = pipe.next.fetch_add(1, Ordering::Relaxed);
     let mut message = json!({ "id": id, "method": method, "params": params });
     if let Some(session) = session {

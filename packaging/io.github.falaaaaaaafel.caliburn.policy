@@ -3,15 +3,15 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Belongs in /usr/share/polkit-1/actions; see src/system/polkit.rs. -->
 <policyconfig>
-  <vendor>Prism</vendor>
-  <vendor_url>https://github.com/egehansimarikk/prism</vendor_url>
-  <icon_name>prism</icon_name>
+  <vendor>Caliburn</vendor>
+  <vendor_url>https://github.com/falaaaaaaafel/caliburn</vendor_url>
+  <icon_name>caliburn</icon_name>
 
-  <action id="io.github.egehansimarikk.prism.unlock-passwords">
-    <description>Show and change the passwords saved in Prism</description>
-    <message>Prism wants to unlock your saved passwords</message>
+  <action id="io.github.falaaaaaaafel.caliburn.unlock-passwords">
+    <description>Show and change the passwords saved in Caliburn</description>
+    <message>Caliburn wants to unlock your saved passwords</message>
     <defaults>
-      <!-- The user's own password, not an administrator's. Not auth_self_keep: Prism itself
+      <!-- The user's own password, not an administrator's. Not auth_self_keep: Caliburn itself
            decides how long an answer lasts, down to asking every time.
            The same for sessions logind does not call active, as with some Wayland
            compositors: "no" would refuse there instead of asking. -->

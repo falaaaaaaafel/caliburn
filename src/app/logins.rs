@@ -141,7 +141,7 @@ impl App {
                 Ok(false) => {}
                 // Locked: saving will ask for the master password.
                 Err(err) if err.is::<Locked>() => {}
-                Err(err) => return eprintln!("prism: the password vault cannot be used: {err:#}"),
+                Err(err) => return eprintln!("caliburn: the password vault cannot be used: {err:#}"),
             }
             let update = existing.iter().any(|a| a.username == login.username);
             on_ui_thread(move |app| {
@@ -192,7 +192,7 @@ fn wait_for_success(view: View, login: Login, attempt: usize) {
     let Some(delay) = DELAYS.get(attempt) else { return };
     later(Duration::from_millis(*delay), move |_| {
         let page = view.clone();
-        view.eval_isolated("!!(globalThis.__prism && globalThis.__prism.hasLogin())".into(), move |still_there| {
+        view.eval_isolated("!!(globalThis.__caliburn && globalThis.__caliburn.hasLogin())".into(), move |still_there| {
             on_ui_thread(move |app| match still_there {
                 Some(serde_json::Value::Bool(false)) => app.offer_to_save(login),
                 // Still there, or the next page is loading.

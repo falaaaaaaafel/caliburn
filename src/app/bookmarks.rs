@@ -13,6 +13,7 @@ const BAR_LIMIT: usize = 60;
 /// Something about the bookmarks changed: every window's bar and star, and any
 /// open Bookmarks page, show it.
 pub fn bookmarks_changed() {
+    crate::services::get().sites.trust_changed();
     on_every_window(|app| {
         app.refresh_bookmarks();
         app.redraw_bookmark_pages();
@@ -74,10 +75,10 @@ impl App {
 
     pub(super) fn redraw_bookmark_pages(&self) {
         for view in self.views() {
-            if view.current_url().starts_with("prism://bookmarks") {
+            if view.current_url().starts_with("caliburn://bookmarks") {
                 view.with_host(|browser, _| {
                     if let Some(frame) = browser.main_frame() {
-                        frame.execute_java_script(Some(&"dispatchEvent(new Event('prism-bookmarks'))".into()), None, 0);
+                        frame.execute_java_script(Some(&"dispatchEvent(new Event('caliburn-bookmarks'))".into()), None, 0);
                     }
                 });
             }

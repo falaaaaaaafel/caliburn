@@ -16,7 +16,7 @@ use super::view::lock;
 pub const BLANK: &str = "about:blank";
 
 fn is_start_page(url: &str) -> bool {
-    url.starts_with("prism://newtab")
+    url.starts_with("caliburn://newtab")
 }
 
 /// `urls` is the whole stack, oldest first; `current` indexes the shown entry.
@@ -66,10 +66,10 @@ pub fn can_go_back(browser: &Browser) -> bool {
 mod tests {
     use super::*;
 
-    const NEW_TAB: &str = "prism://newtab/";
+    const NEW_TAB: &str = "caliburn://newtab/";
     const SITE: &str = "https://example.com/";
 
-    /// What Chromium's controller does with the calls Prism makes.
+    /// What Chromium's controller does with the calls Caliburn makes.
     struct Model {
         urls: Vec<String>,
         current: usize,

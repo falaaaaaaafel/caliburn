@@ -22,7 +22,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 
 delegate_noop!(State: XdgActivationV1);
 
-/// Prism's own objects on winit's connection.
+/// Caliburn's own objects on winit's connection.
 struct Activation {
     connection: Connection,
     global: XdgActivationV1,

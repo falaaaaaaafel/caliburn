@@ -1,9 +1,9 @@
-// Shared by Prism's own pages.
+// Shared by Caliburn's own pages.
 
-const token = document.querySelector('meta[name="prism-token"]').content;
+const token = document.querySelector('meta[name="caliburn-token"]').content;
 
 export async function api(call, body) {
-  const ask = () => fetch("/api/" + call, { method: "POST", headers: { "X-Prism-Token": token }, body: JSON.stringify(body ?? {}) });
+  const ask = () => fetch("/api/" + call, { method: "POST", headers: { "X-Caliburn-Token": token }, body: JSON.stringify(body ?? {}) });
   let answer = await ask();
   // A new tab's first call can arrive while the tab still counts as showing its previous address.
   for (let wait = 25; answer.status === 403 && wait < 1000; wait *= 2) {
@@ -11,7 +11,7 @@ export async function api(call, body) {
     answer = await ask();
   }
   const value = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw Object.assign(new Error(value.error || "Prism did not answer."), { status: answer.status, need: value.need, wait: value.wait });
+  if (!answer.ok) throw Object.assign(new Error(value.error || "Caliburn did not answer."), { status: answer.status, need: value.need, wait: value.wait });
   return value;
 }
 

@@ -1,6 +1,6 @@
-//! `.prism-backup`: one password-protected file with everything worth keeping.
+//! `.caliburn-backup`: one password-protected file with everything worth keeping.
 //!
-//! Layout: `PRISMBK1` · salt (16) · nonce (12) · AES-256-GCM ciphertext. The
+//! Layout: `CLBRNBK1` · salt (16) · nonce (12) · AES-256-GCM ciphertext. The
 //! key is Argon2id(password, salt) and the header is authenticated. Inside is
 //! a ZIP with a database copy, the saved logins, and the userscript files.
 //! Logins are stored apart from the database because there they are sealed
@@ -19,7 +19,7 @@ use super::{Profile, Profiles, write_atomic};
 use crate::storage::db::Database;
 use crate::vault::{Login, Vault, random};
 
-const MAGIC: &[u8; 8] = b"PRISMBK1";
+const MAGIC: &[u8; 8] = b"CLBRNBK1";
 const SALT: usize = 16;
 const NONCE: usize = 12;
 const HEADER: usize = MAGIC.len() + SALT + NONCE;
@@ -29,7 +29,7 @@ const MAX_UNPACKED: u64 = 2 << 30;
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     version: u32,
-    prism: String,
+    caliburn: String,
     created_at: i64,
     name: String,
     avatar: String,
@@ -63,7 +63,7 @@ pub fn seal(password: &str, plain: &[u8]) -> Result<Vec<u8>> {
 
 pub fn unseal(password: &str, file: &[u8]) -> Result<Vec<u8>> {
     if file.len() < HEADER || &file[..MAGIC.len()] != MAGIC {
-        bail!("This is not a Prism backup.");
+        bail!("This is not a Caliburn backup.");
     }
     let key = derive(password, &file[MAGIC.len()..MAGIC.len() + SALT])?;
     Aes256Gcm::new(&key.into())
@@ -85,7 +85,7 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
     }
     let manifest = Manifest {
         version: 1,
-        prism: env!("CARGO_PKG_VERSION").into(),
+        caliburn: env!("CARGO_PKG_VERSION").into(),
         created_at: crate::storage::db::now(),
         name: profile.name.clone(),
         avatar: profile.avatar.clone(),
@@ -99,7 +99,7 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
         Ok(())
     };
     add("manifest.json", &serde_json::to_vec(&manifest)?)?;
-    add("prism.db", &database?)?;
+    add("caliburn.db", &database?)?;
     add("logins.json", &serde_json::to_vec(&vault.export(db)?)?)?;
     let mut files = Vec::new();
     collect(&dir.join("userscripts"), "userscripts", &mut files)?;
@@ -154,15 +154,15 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
     };
     let manifest: Manifest = serde_json::from_slice(&read("manifest.json")?)?;
     if manifest.version > 1 {
-        bail!("This backup was made by a newer Prism.");
+        bail!("This backup was made by a newer Caliburn.");
     }
-    let database = read("prism.db")?;
+    let database = read("caliburn.db")?;
     let avatar = read(super::avatar::FILE).ok();
     let logins: Vec<Login> = serde_json::from_slice(&read("logins.json")?)?;
     let profile = profiles.create(&manifest.name, &manifest.avatar, &manifest.color)?;
     let dir = profiles.dir(&profile.id);
     let restore = || -> Result<()> {
-        std::fs::write(dir.join("prism.db"), database)?;
+        std::fs::write(dir.join("caliburn.db"), database)?;
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index)?;
             let Some(path) = entry.enclosed_name() else { continue };
@@ -179,9 +179,16 @@ pub fn import(profiles: &Profiles, password: &str, file: &[u8]) -> Result<Profil
             // Re-encoded on the way in, so a hostile file cannot end up as the picture.
             let _ = profiles.set_avatar_bytes(&profile.id, bytes);
         }
-        let db = Database::open(&dir.join("prism.db"))?;
+        let db = Database::open(&dir.join("caliburn.db"))?;
         let vault = Vault::new(&profile.id, &dir, &db);
-        vault.import(&db, &logins)?;
+        match vault.import(&db, &logins) {
+            // No keyring here: the password of the backup goes on protecting what was in it.
+            Err(err) if err.is::<crate::vault::NoPlace>() => {
+                vault.set_master_password(&db, Some(password))?;
+                vault.import(&db, &logins)?;
+            }
+            other => drop(other?),
+        }
         Ok(())
     };
     if let Err(err) = restore() {
@@ -214,9 +221,9 @@ mod tests {
         let profiles = Profiles::open(root.path().to_path_buf());
         let source = profiles.create("Plain", "", "").unwrap();
         let dir = profiles.dir(&source.id);
-        let db = Database::open(&dir.join("prism.db")).unwrap();
+        let db = Database::open(&dir.join("caliburn.db")).unwrap();
         let vault = Vault::in_file(&dir, &db);
-        let file = root.path().join("p.prism-backup");
+        let file = root.path().join("p.caliburn-backup");
         export(&source, &dir, &db, &vault, "correct horse", &file).unwrap();
         let restored = import(&profiles, "correct horse", &std::fs::read(&file).unwrap()).unwrap();
         assert!(restored.custom_avatar.is_none() && !profiles.avatar_path(&restored.id).exists());
@@ -228,7 +235,7 @@ mod tests {
         let profiles = Profiles::open(root.path().to_path_buf());
         let source = profiles.create("Home", "", "").unwrap();
         let dir = profiles.dir(&source.id);
-        let db = Database::open(&dir.join("prism.db")).unwrap();
+        let db = Database::open(&dir.join("caliburn.db")).unwrap();
         db.add_bookmark("B", "https://b.test/", "Bookmarks Bar").unwrap();
         db.set_setting("pinned", "[1]").unwrap();
         let vault = Vault::in_file(&dir, &db);
@@ -242,7 +249,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("userscripts/scripts")).unwrap();
         std::fs::write(dir.join("userscripts/scripts/a.user.js"), "1").unwrap();
 
-        let file = root.path().join("x.prism-backup");
+        let file = root.path().join("x.caliburn-backup");
         export(&source, &dir, &db, &vault, "correct horse", &file).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         assert!(import(&profiles, "wrong password", &bytes).is_err());
@@ -251,7 +258,7 @@ mod tests {
         let restored = import(&profiles, "correct horse", &bytes).unwrap();
         assert_ne!(restored.id, source.id);
         let dir = profiles.dir(&restored.id);
-        let db = Database::open(&dir.join("prism.db")).unwrap();
+        let db = Database::open(&dir.join("caliburn.db")).unwrap();
         assert_eq!(db.list_bookmarks("").unwrap()[0].url, "https://b.test/");
         assert_eq!(db.setting("pinned").unwrap().as_deref(), Some("[1]"));
         assert!(dir.join("userscripts/scripts/a.user.js").exists());

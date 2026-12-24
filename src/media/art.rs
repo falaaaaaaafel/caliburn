@@ -50,7 +50,8 @@ fn watched_video(page: &url::Url) -> Option<String> {
 /// (which is not decoded here) under a `.jpg` name.
 pub fn candidates(art: &str, page: &str) -> Vec<String> {
     let parse = |address: &str| url::Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
-    let (named, page) = (parse(art), parse(page));
+    // The page chose this address: it must not name something in the local network.
+    let (named, page) = (parse(art).filter(crate::system::net::is_public), parse(page));
     let videos = [named.as_ref().and_then(thumbnail_video).map(String::from), page.as_ref().and_then(watched_video)];
     let mut out: Vec<String> = named.iter().map(|_| art.to_string()).collect();
     for id in videos.into_iter().flatten() {

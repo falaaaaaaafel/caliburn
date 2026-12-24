@@ -4,6 +4,7 @@
 //! pages need physical key codes, repeats and key-up events.
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use cef::sys::cef_drag_operations_mask_t as Operation;
 use cef::*;
@@ -172,6 +173,10 @@ pub fn send_key(view: &View, event: &WinitKey, flags: u32) {
     let text = typed(event, flags);
     let pressed = event.state == ElementState::Pressed;
     let unit = text.as_deref().and_then(|t| t.encode_utf16().next()).unwrap_or(0);
+    // Esc is how one says no.
+    if pressed && event.logical_key != Key::Named(NamedKey::Escape) {
+        *lock(&view.touched) = Some(Instant::now());
+    }
     view.with_host(move |_, host| {
         let base = KeyEvent {
             modifiers,
@@ -240,8 +245,8 @@ impl Button {
     }
 }
 
-/// End the drag Prism plays through inside the page (see `Render::start_dragging`).
-/// Without this Chromium stays in its drag and Prism keeps sending drag positions
+/// End the drag Caliburn plays through inside the page (see `Render::start_dragging`).
+/// Without this Chromium stays in its drag and Caliburn keeps sending drag positions
 /// instead of mouse moves, so no text can be selected any more.
 fn end_drag(view: &View, host: &BrowserHost, event: &MouseEvent, dropped: bool) {
     let accepted = view.drag_accepted.swap(false, Ordering::AcqRel);
@@ -285,6 +290,7 @@ pub fn mouse_button(view: &View, x: i32, y: i32, flags: u32, button: Button, up:
         if button == Button::Left {
             view_.left_down.store(!up, Ordering::Release);
         }
+        *lock(&view_.touched) = Some(Instant::now());
         if up && lock(&view_.dragging).take().is_some() {
             end_drag(&view_, host, &event, true);
         }

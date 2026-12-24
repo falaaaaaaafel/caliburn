@@ -1,4 +1,4 @@
-//! Prism: Chromium pages in a Slint window.
+//! Caliburn: Chromium pages in a Slint window.
 
 mod adblock;
 mod app;
@@ -17,6 +17,7 @@ mod storage;
 mod system;
 mod vault;
 mod webapps;
+mod well_known;
 
 /// The compiled `ui/app.slint`.
 mod ui {
@@ -33,7 +34,7 @@ use cef_engine::{Launch, Started};
 use profiles::Profiles;
 
 #[derive(Parser, Debug)]
-#[command(name = "prism", version, about = "A Material You web browser for Linux, built on Chromium")]
+#[command(name = "caliburn", version, about = "A Material You web browser for Linux, built on Chromium")]
 struct Cli {
     /// Address or search terms to open.
     url: Vec<String>,
@@ -54,19 +55,10 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
     let cli = Cli::parse();
-    // The opt-in Chromium runtime with H.264 and AAC: start again from it, if the user chose that.
-    cef_engine::runtime::use_installed();
-    let result = run(&cli);
-    if cef_engine::runtime::restart_requested() {
-        // Chromium is shut down: the same profile, started afresh.
-        let mut args: Vec<std::ffi::OsString> = cli.profile.iter().flat_map(|p| ["--profile".into(), p.into()]).collect();
-        args.extend(cli.disable_gpu.then(|| "--disable-gpu".into()));
-        eprintln!("prism: could not restart: {}", cef_engine::runtime::relaunch(&args));
-    }
-    match result {
+    match run(&cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("prism: {err:#}");
+            eprintln!("caliburn: {err:#}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -87,6 +79,37 @@ fn select_backend(disable_gpu: bool) -> Result<()> {
     }
 }
 
+/// The kernel or a security module forbids what Chromium's sandbox needs. Say so, in a window too
+/// (Caliburn is mostly started from a menu, where nobody reads stderr), and do not start: every
+/// page would run with all the rights of the user's account.
+fn refuse_without_sandbox(disable_gpu: bool) -> Result<()> {
+    use slint::ComponentHandle as _;
+    const REASON: &str = "Chromium's sandbox cannot run on this system, because it does not allow unprivileged user namespaces. Caliburn does not open pages without the sandbox.";
+    if select_backend(disable_gpu).is_ok()
+        && let Ok(window) = ui::SandboxRefused::new()
+    {
+        window.set_reason(REASON.into());
+        window.set_fix(sandbox_fix().into());
+        window.on_quit(|| drop(slint::quit_event_loop()));
+        let _ = window.run();
+    }
+    anyhow::bail!("{REASON}\nTo allow it: {}", sandbox_fix())
+}
+
+/// The setting that is in the way, as a command.
+fn sandbox_fix() -> &'static str {
+    let is = |path: &str, value: &str| std::fs::read_to_string(path).is_ok_and(|v| v.trim() == value);
+    if is("/proc/sys/kernel/unprivileged_userns_clone", "0") {
+        "sudo sysctl -w kernel.unprivileged_userns_clone=1"
+    } else if is("/proc/sys/user/max_user_namespaces", "0") {
+        "sudo sysctl -w user.max_user_namespaces=15000"
+    } else if is("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
+        "install Caliburn from its .deb package, which brings the AppArmor profile it needs"
+    } else {
+        "ask whoever manages this computer to allow unprivileged user namespaces"
+    }
+}
+
 /// Install the desktop entry and icon if missing, off the start-up path.
 fn services_integration() {
     std::thread::spawn(system::desktop::ensure_desktop_integration);
@@ -101,7 +124,7 @@ fn run(cli: &Cli) -> Result<()> {
     // Also before any thread: it changes the environment.
     cef_engine::branding::claim_desktop_entry();
     if !sandbox {
-        eprintln!("prism: this system does not allow unprivileged user namespaces; pages run without Chromium's sandbox");
+        return refuse_without_sandbox(cli.disable_gpu);
     }
     let profiles = Profiles::open(profiles::data_root());
     let profile = match &cli.profile {
@@ -122,14 +145,13 @@ fn run(cli: &Cli) -> Result<()> {
     let config = services.config();
     let launch = Launch {
         hardware: config.engine.hardware_acceleration && !cli.disable_gpu,
-        sandbox,
+        extensions: !services::db().chrome_extensions()?.is_empty(),
+        keyring: vault::keyring::exists(),
         user_agent: config.engine.custom_user_agent.clone(),
         widevine: config.engine.widevine_path.clone(),
     };
     let chromium = services.dir.join("chromium");
-    let started = cef_engine::start(&launch, &chromium).inspect_err(cef_engine::runtime::start_failed)?;
-    // From a downloaded Chromium runtime: it works, so the next start may use it again.
-    cef_engine::runtime::started();
+    let started = cef_engine::start(&launch, &chromium)?;
     match started {
         Started::HandedOver => return Ok(()),
         Started::Running => {}
@@ -140,7 +162,7 @@ fn run(cli: &Cli) -> Result<()> {
     if first_run {
         services::db().set_setting("welcomed", "1")?;
     }
-    let url = url.or_else(|| first_run.then(|| "prism://welcome/".to_string()));
+    let url = url.or_else(|| first_run.then(|| "caliburn://welcome/".to_string()));
     system::clipboard::start();
     let start = match app_url {
         Some(url) => app::Start::App(url),
@@ -172,17 +194,17 @@ fn run_window(services: &'static services::Services, start: app::Start) -> Resul
     services.start_maintenance();
     services.runtime.spawn(async {
         if let Err(err) = services::get().media.serve().await {
-            eprintln!("prism: media keys and the desktop's player controls are not available: {err}");
+            eprintln!("caliburn: media keys and the desktop's player controls are not available: {err}");
         }
     });
     services.runtime.spawn(async {
         if let Err(err) = system::desktop::watch_absence(app::passwords::lock).await {
-            eprintln!("prism: saved passwords are not locked when the computer sleeps: {err}");
+            eprintln!("caliburn: saved passwords are not locked when the computer sleeps: {err}");
         }
     });
     services.runtime.spawn(async {
         if let Err(err) = system::notifications::watch().await {
-            eprintln!("prism: clicking a notification does not bring its page to the front: {err}");
+            eprintln!("caliburn: clicking a notification does not bring its page to the front: {err}");
         }
     });
     slint::run_event_loop_until_quit()?;
@@ -209,13 +231,13 @@ mod tests {
 
     #[test]
     fn app_windows_are_asked_for_on_the_command_line() {
-        let cli = Cli::try_parse_from(["prism", "--app=https://hub.atk.pro/", "--profile=work"]).unwrap();
+        let cli = Cli::try_parse_from(["caliburn", "--app=https://hub.atk.pro/", "--profile=work"]).unwrap();
         assert_eq!((cli.app.as_deref(), cli.profile.as_deref()), (Some("https://hub.atk.pro/"), Some("work")));
         assert!(cli.url.is_empty());
-        let apart = Cli::try_parse_from(["prism", "--app", "https://hub.atk.pro/"]).unwrap();
+        let apart = Cli::try_parse_from(["caliburn", "--app", "https://hub.atk.pro/"]).unwrap();
         assert_eq!(apart.app, cli.app);
-        assert!(Cli::try_parse_from(["prism", "--app"]).is_err());
-        assert!(Cli::try_parse_from(["prism", "--app=https://a.test/", "extra"]).is_err());
+        assert!(Cli::try_parse_from(["caliburn", "--app"]).is_err());
+        assert!(Cli::try_parse_from(["caliburn", "--app=https://a.test/", "extra"]).is_err());
         assert!(webapps::app_url(cli.app.as_deref().unwrap()).is_ok());
     }
 }

@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// A trace line, printed with `PRISM_DND_DEBUG=1`.
+/// A trace line, printed with `CALIBURN_DND_DEBUG=1`.
 macro_rules! dnd_log {
     ($($arg:tt)*) => {
         if smithay_clipboard::dnd::debug() {
-            eprintln!("prism-dnd: {}", format_args!($($arg)*));
+            eprintln!("caliburn-dnd: {}", format_args!($($arg)*));
         }
     };
 }

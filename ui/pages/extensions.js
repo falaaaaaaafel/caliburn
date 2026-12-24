@@ -29,7 +29,7 @@ function store() {
   return [...groups].flatMap(([name, items]) => [h("h2", {}, name), h("div", { class: "grid" }, items.map((item) => h("div", { class: "card" },
     h("h3", {}, item.name), h("p", { class: "sub" }, item.what),
     h("div", { class: "actions" },
-      have.has(item.id) ? h("span", { class: "ok" }, "Installed") : button("Add to Prism", async () => {
+      have.has(item.id) ? h("span", { class: "ok" }, "Installed") : button("Add to Caliburn", async () => {
         await act(item.id, "install");
       }, "primary"),
       h("a", { href: "https://chromewebstore.google.com/detail/" + item.id }, "Details")))))]);

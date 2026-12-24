@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn webhid_grants_are_kept_per_origin() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         let db = Database::open(&path).unwrap();
         db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle").unwrap();
         db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle 8K").unwrap();

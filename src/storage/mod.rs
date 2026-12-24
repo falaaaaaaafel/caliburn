@@ -1,4 +1,4 @@
-//! Per-profile SQLite storage (`<profile>/prism.db`).
+//! Per-profile SQLite storage (`<profile>/caliburn.db`).
 
 pub mod browser_db;
 pub mod db;

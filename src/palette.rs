@@ -40,7 +40,7 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    /// `(css variable, colour)` pairs for the `prism://` pages, which name
+    /// `(css variable, colour)` pairs for the `caliburn://` pages, which name
     /// their roles `--bg`, `--card` and so on.
     pub fn page_vars(&self, light: bool) -> [(&'static str, Color); 7] {
         [

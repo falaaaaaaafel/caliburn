@@ -8,11 +8,15 @@ use std::sync::atomic::Ordering;
 
 use cef::*;
 
-use super::{certs, history};
+use super::{certs, history, insecure};
 use super::view::{View, ViewId, browser_settings, lock};
 use super::{emit, hardware_failed, opt_text, text};
 use crate::system::file_drag::dnd_log;
 use crate::services;
+use crate::sites::{Plain, Recording};
+
+/// How long the https version of an http address may take to answer. Slow lines need a while.
+const HTTPS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What the pointer should look like.
 pub use slint::private_unstable_api::re_exports::BuiltInMouseCursor as Cursor;
@@ -42,7 +46,7 @@ pub enum DialogKind {
 pub enum Question {
     Dialog { kind: DialogKind, origin: String, message: String, default: String, callback: JsdialogCallback },
     Permission { origin: String, what: Vec<&'static str>, callback: PermissionPromptCallback },
-    Media { origin: String, camera: bool, microphone: bool, requested: u32, callback: MediaAccessCallback },
+    Media { origin: String, wanted: Recording, callback: MediaAccessCallback },
     Login { host: String, realm: String, callback: AuthCallback },
 }
 
@@ -80,7 +84,7 @@ pub enum EngineEvent {
     OpenExternal { view: ViewId, url: String },
     DownloadsChanged,
     Ime { view: ViewId, x: i32, y: i32, width: i32, height: i32 },
-    /// Another `prism` was started for this profile.
+    /// Another `caliburn` was started for this profile.
     Relaunched { args: Vec<String>, app: Option<String> },
 }
 
@@ -118,7 +122,7 @@ impl EngineEvent {
 }
 
 wrap_client! {
-    pub struct PrismClient {
+    pub struct CaliburnClient {
         view: View,
     }
 
@@ -373,7 +377,7 @@ wrap_life_span_handler! {
             // A real window with its opener: sign-in pop-ups depend on it.
             let popup = View::for_popup(&self.view);
             *info = popup.window_info();
-            *client = Some(PrismClient::new(popup.clone()));
+            *client = Some(CaliburnClient::new(popup.clone()));
             *settings = browser_settings();
             let foreground = target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
             emit(EngineEvent::Popup { opener: self.view.id, popup, foreground });
@@ -441,10 +445,15 @@ wrap_load_handler! {
             let failed = opt_text(failed_url);
             let code = cef::sys::cef_errorcode_t::from(error_code) as i32;
             if !certs::is_certificate_error(code) {
-                self.view.undo_upgrade(&failed, false);
+                if !insecure::is_general(code) {
+                    self.view.no_https(&failed, insecure::Why::Failed);
+                } else if failed.starts_with("https://") {
+                    // Offline, or stopped by the user: that is not about https.
+                    *lock(&self.view.upgraded_from) = None;
+                }
                 return;
             }
-            // The https upgrade was already taken back in `on_certificate_error`.
+            // The page about http was already opened in `on_certificate_error`.
             if lock(&self.view.undone_upgrade).take().as_deref() == Some(failed.as_str()) {
                 return;
             }
@@ -457,16 +466,15 @@ wrap_load_handler! {
 }
 
 impl View {
-    /// The https version of a page failed: go back to http and remember the host.
-    pub(super) fn undo_upgrade(&self, failed: &str, certificate: bool) {
+    /// The https version of a page failed: ask the user before anything goes out over http.
+    pub(super) fn no_https(&self, failed: &str, why: insecure::Why) {
         let Some(original) = lock(&self.upgraded_from).take() else { return };
         if services::host_of(&original) == services::host_of(failed) {
-            if certificate {
-                // The load error of this very address follows; it must not open the warning page.
+            if why == insecure::Why::Certificate {
+                // The load error of this very address follows; it must not open the certificate's page.
                 *lock(&self.undone_upgrade) = Some(failed.to_string());
             }
-            services::get().sites.allow_http(&original);
-            self.load(&original);
+            self.load(&insecure::page_address(&original, why));
         }
     }
 }
@@ -492,23 +500,28 @@ wrap_request_handler! {
                 emit(EngineEvent::InstallScript { url });
                 return 1;
             }
-            if get && let Some(secure) = services::get().sites.upgrade(&url) {
+            let plain = services::get().sites.without_encryption(&url);
+            if plain != Plain::Open && (!get || plain == Plain::Ask) {
+                let why = if get { insecure::Why::Failed } else { insecure::Why::Form };
+                self.view.load(&insecure::page_address(&url, why));
+                return 1;
+            }
+            if let Plain::Upgrade(secure) = plain {
                 let looping = is_redirect == 1
                     && lock(&self.view.upgraded_from).as_deref().is_some_and(|u| services::host_of(u) == services::host_of(&url));
                 if looping {
-                    // The server itself sends https visitors back to http.
-                    services::get().sites.allow_http(&url);
                     *lock(&self.view.upgraded_from) = None;
-                    return 0;
+                    self.view.load(&insecure::page_address(&url, insecure::Why::SentBack));
+                    return 1;
                 }
                 *lock(&self.view.upgraded_from) = Some(url.clone());
                 self.view.load(&secure);
                 let view = self.view.clone();
                 services::get().runtime.spawn(async move {
                     // A firewalled port 443 never answers; do not let the user wait for the TCP timeout.
-                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    tokio::time::sleep(HTTPS_PATIENCE).await;
                     if lock(&view.upgraded_from).as_deref() == Some(url.as_str()) {
-                        view.undo_upgrade(&url, false);
+                        view.no_https(&url, insecure::Why::Failed);
                     }
                 });
                 return 1;
@@ -558,8 +571,8 @@ wrap_request_handler! {
             let url = opt_text(request_url);
             let code = cef::sys::cef_errorcode_t::from(cert_error) as i32;
             if lock(&self.view.upgraded_from).is_some() {
-                // Only Prism asked for https here; quietly return to what the user asked for.
-                self.view.undo_upgrade(&url, true);
+                // Only Caliburn asked for https here, so there may be an http page to offer.
+                self.view.no_https(&url, insecure::Why::Certificate);
                 return 0;
             }
             let details = ssl_info.and_then(|i| i.x509_certificate()).map(|c| certs::describe(&c));
@@ -635,7 +648,7 @@ wrap_resource_request_handler! {
             &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
             allow_os_execution: Option<&mut i32>,
         ) {
-            // mailto:, magnet: … go to the desktop through Prism, never silently through Chromium.
+            // mailto:, magnet: … go to the desktop through Caliburn, never silently through Chromium.
             if let Some(allow) = allow_os_execution {
                 *allow = 0;
             }
@@ -672,7 +685,7 @@ wrap_context_menu_handler! {
                 misspelled: text(params.misspelled_word()),
                 suggestions: suggestions.into_iter().map(|s| s.to_string()).take(4).collect(),
             };
-            // Prism draws the menu and runs the commands itself.
+            // Caliburn draws the menu and runs the commands itself.
             callback.cancel();
             emit(EngineEvent::Menu { view: self.view.id, context: Box::new(context) });
             1
@@ -825,12 +838,20 @@ const PERMISSIONS: &[(u32, &str)] = &[
     (1 << 27, "reach programs on this computer"),
     (1 << 28, "use motion sensors"),
 ];
+/// What a site may ask for before the user knows it. Anything else is refused without a question: a page
+/// that wants to show notifications at the first visit does not have the user's interest in mind.
+const FROM_ANYONE: u32 = (1 << 5) | (1 << 8) | (1 << 14) | (1 << 20) | ALWAYS_ALLOWED;
 /// Harmless in a desktop browser: keyboard and pointer lock are undone with Esc.
 const ALWAYS_ALLOWED: u32 = (1 << 16) | (1 << 17) | (1 << 18);
 
 fn describe(requested: u32) -> Vec<&'static str> {
     let mut what: Vec<&'static str> = PERMISSIONS.iter().filter(|(bit, _)| requested & bit != 0).map(|(_, text)| *text).collect();
     what.dedup();
+    let known = PERMISSIONS.iter().fold(ALWAYS_ALLOWED, |bits, (bit, _)| bits | bit);
+    if !what.is_empty() && requested & !known != 0 {
+        // Never have the user agree to something they were not told.
+        what.push("do something else this version of Caliburn has no name for");
+    }
     what
 }
 
@@ -846,14 +867,18 @@ wrap_permission_handler! {
         ) -> i32 {
             let Some(callback) = callback else { return 0 };
             let origin = opt_text(requesting_origin);
-            let microphone = requested_permissions & 0b0101 != 0;
-            let camera = requested_permissions & 0b1010 != 0;
-            match services::get().sites.media_choice(&origin, camera, microphone) {
+            let wanted = Recording(requested_permissions);
+            // CEF asks even if nobody clicked. A page may not open this question by itself.
+            if !wanted.can_be_remembered() && !self.view.just_touched() {
+                callback.cancel();
+                return 1;
+            }
+            match services::get().sites.media_choice(&origin, wanted) {
                 Some(true) => callback.cont(requested_permissions),
                 Some(false) => callback.cancel(),
                 None => emit(EngineEvent::Ask {
                     view: self.view.id,
-                    question: Question::Media { origin, camera, microphone, requested: requested_permissions, callback: callback.clone() },
+                    question: Question::Media { origin, wanted, callback: callback.clone() },
                 }),
             }
             1
@@ -869,7 +894,8 @@ wrap_permission_handler! {
                 return 1;
             }
             let what = describe(requested_permissions);
-            if what.is_empty() {
+            let stranger = !services::get().sites.trusts(&services::host_of(&opt_text(requesting_origin)));
+            if what.is_empty() || (stranger && requested_permissions & !FROM_ANYONE != 0) {
                 callback.cont(PermissionRequestResult::DISMISS);
                 return 1;
             }

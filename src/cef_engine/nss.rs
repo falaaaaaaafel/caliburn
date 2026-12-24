@@ -3,9 +3,9 @@
 //!
 //! Chromium consults that database for trust decisions, so a school or company proxy CA imported
 //! here makes its sites verify. Chromium caches verification results, so a change may only show
-//! after Prism restarts; the settings page says so.
+//! after Caliburn restarts; the settings page says so.
 //!
-//! Nothing here is stored in the profile: the database is per user, not per Prism profile.
+//! Nothing here is stored in the profile: the database is per user, not per Caliburn profile.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -57,8 +57,8 @@ impl Nss {
     }
 
     pub fn at(dir: PathBuf) -> Nss {
-        // `PRISM_CERTUTIL` lets the tests and unusual installs name the binary.
-        let named = std::env::var_os("PRISM_CERTUTIL").map(PathBuf::from).filter(|p| p.is_file());
+        // `CALIBURN_CERTUTIL` lets the tests and unusual installs name the binary.
+        let named = std::env::var_os("CALIBURN_CERTUTIL").map(PathBuf::from).filter(|p| p.is_file());
         Nss { dir, certutil: named.or_else(|| find_in_path("certutil")) }
     }
 
@@ -354,7 +354,7 @@ fn install_argv(os_release: &str, have: impl Fn(&str) -> bool) -> Option<Vec<Str
 
 /// Installs the package that provides `certutil`, after the desktop's own authentication prompt.
 pub fn install_certutil() -> Result<()> {
-    let argv = install_command().context("Prism cannot install this on your system. Install the package named on this page with your package manager.")?;
+    let argv = install_command().context("Caliburn cannot install this on your system. Install the package named on this page with your package manager.")?;
     let output = Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())

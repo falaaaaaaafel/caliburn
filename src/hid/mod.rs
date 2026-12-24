@@ -1,5 +1,5 @@
-//! WebHID for Prism. Chromium draws no device chooser in an off-screen window
-//! and CEF has no callback for one, so Prism provides `navigator.hid` itself:
+//! WebHID for Caliburn. Chromium draws no device chooser in an off-screen window
+//! and CEF has no callback for one, so Caliburn provides `navigator.hid` itself:
 //! `hook.js` in the page, [`bridge`] behind it, `/dev/hidraw*` underneath.
 
 pub mod bridge;
@@ -79,7 +79,7 @@ pub fn accessible(node: &str) -> bool {
 pub fn udev_command(vendor_id: u16) -> String {
     format!(
         "echo 'KERNEL==\"hidraw*\", ATTRS{{idVendor}}==\"{vendor_id:04x}\", TAG+=\"uaccess\"' | \
-         sudo tee /etc/udev/rules.d/70-prism-hid-{vendor_id:04x}.rules && sudo udevadm control --reload && sudo udevadm trigger"
+         sudo tee /etc/udev/rules.d/70-caliburn-hid-{vendor_id:04x}.rules && sudo udevadm control --reload && sudo udevadm trigger"
     )
 }
 

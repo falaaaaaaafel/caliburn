@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+// A tracker in a page of somebody else: can it recognise the visitor?
+document.cookie = "tracker=1; SameSite=None; Secure; path=/; max-age=9999";
+parent.postMessage({ cookie: document.cookie }, "*");
+</script>

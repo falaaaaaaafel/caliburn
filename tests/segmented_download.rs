@@ -1,5 +1,5 @@
 //! The segmented engine against a local HTTP server that can be told to
-//! misbehave. The engine is compiled into the test on its own: Prism is a
+//! misbehave. The engine is compiled into the test on its own: Caliburn is a
 //! program, not a library.
 
 // The test drives the engine, not every part the browser uses.

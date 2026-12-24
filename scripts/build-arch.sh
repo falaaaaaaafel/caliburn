@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build prism-<version>-1-x86_64.pkg.tar.zst with makepkg from the portable tarball.
+# Build caliburn-<version>-1-x86_64.pkg.tar.zst with makepkg from the portable tarball.
 # Intended for an Arch container (archlinux:latest); run as root or as a normal user.
 #
 #   scripts/build-arch.sh <tarball> <version> <out-dir>
@@ -27,10 +27,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 sed -e "s|@VERSION@|$version|" -e "s|@PKGVER@|$pkgver|" -e "s|@SHA256@|$sha|" "$root/packaging/PKGBUILD.in" >"$work/PKGBUILD"
-cp "$root/packaging/prism.install" "$work/"
+cp "$root/packaging/caliburn.install" "$work/"
 cp "$work/PKGBUILD" "$out/PKGBUILD"
 # The asset is already next to the PKGBUILD, so makepkg uses it instead of downloading.
-cp "$tarball" "$work/prism-${version}-linux-x86_64.tar.gz"
+cp "$tarball" "$work/caliburn-${version}-linux-x86_64.tar.gz"
 
 (cd "$work" && makepkg --noconfirm --nodeps --cleanbuild PKGDEST="$out")
-printf '==> %s\n' "$out"/prism-*.pkg.tar.zst
+printf '==> %s\n' "$out"/caliburn-*.pkg.tar.zst

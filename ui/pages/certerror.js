@@ -39,7 +39,7 @@ function reason(i) {
     case "self-signed":
       return `The certificate of ${host} was signed by the site itself, so nobody vouches that it belongs to the site. That is normal for a device on your own network or a server under development. On any other site it can mean that someone is pretending to be it.`;
     case "untrusted":
-      return `The certificate of ${host} was issued by ${d?.issuer || "an issuer"} that Prism does not trust. The site may be misconfigured, or someone may be pretending to be it.`;
+      return `The certificate of ${host} was issued by ${d?.issuer || "an issuer"} that Caliburn does not trust. The site may be misconfigured, or someone may be pretending to be it.`;
     case "name": {
       const names = d?.names?.length ? d.names.slice(0, 4).join(", ") + (d.names.length > 4 ? ", …" : "") : d?.subject;
       return `The certificate is not for ${host}${names ? `, but for ${names}` : ""}. You may have reached a different site, or someone may be intercepting the connection.`;
@@ -49,11 +49,11 @@ function reason(i) {
     case "pinned":
       return `${host} always uses a particular certificate, and this is not it. Someone may be pretending to be the site.`;
     case "interception":
-      return `Something between you and ${host} is reading this connection, and Prism recognised it.`;
+      return `Something between you and ${host} is reading this connection, and Caliburn recognised it.`;
     case "weak":
       return `The certificate of ${host} uses encryption that is too weak to protect what you send.`;
     case "revocation":
-      return `Prism could not check whether the certificate of ${host} has been withdrawn.`;
+      return `Caliburn could not check whether the certificate of ${host} has been withdrawn.`;
     default:
       return `The certificate of ${host} is not valid.`;
   }
@@ -75,7 +75,7 @@ const hostOf = (url) => { try { return new URL(url).host; } catch { return url; 
 
 function back() {
   if (history.length > 1) history.back();
-  else location.replace("prism://newtab/");
+  else location.replace("caliburn://newtab/");
 }
 
 if (!info || info.gone) {
@@ -83,7 +83,7 @@ if (!info || info.gone) {
   show(h("main", {},
     mark(),
     h("h1", {}, "This warning is out of date"),
-    h("p", { class: "lead" }, original ? `Prism no longer has what it needs to explain the problem with ${hostOf(original)}.` : "There is nothing to show here."),
+    h("p", { class: "lead" }, original ? `Caliburn no longer has what it needs to explain the problem with ${hostOf(original)}.` : "There is nothing to show here."),
     h("div", { class: "actions" },
       original ? button("Try again", () => location.replace(original), "primary") : null,
       button("Go back", back, original ? "" : "primary"))));
@@ -93,18 +93,18 @@ if (!info || info.gone) {
     certificate(info.details),
     info.can_continue
       ? [
-          h("p", { class: "risk" }, `If you continue, what you send to ${info.host} and what it sends back can be read or changed by others on the network. Prism remembers this choice for ${info.host} with this certificate only until you quit it.`),
+          h("p", { class: "risk" }, `If you continue, what you send to ${info.host} and what it sends back can be read or changed by others on the network. Caliburn remembers this choice for ${info.host} with this certificate only until you quit it.`),
           h("div", { class: "actions" },
             button(`Continue to ${info.host} (unsafe)`, async () => {
               const { url } = await api("certerror/continue", { id, url: original });
               location.replace(url);
             }, "text danger")),
         ]
-      : h("p", { class: "risk" }, `${info.host} insists on a valid certificate, so Prism cannot let you continue.`));
+      : h("p", { class: "risk" }, `${info.host} insists on a valid certificate, so Caliburn cannot let you continue.`));
   show(h("main", {},
     mark(),
     h("h1", {}, "Your connection is not private"),
-    h("p", { class: "lead" }, `Prism stopped the connection to ${info.host}, so that nothing you type there can be read by others.`),
+    h("p", { class: "lead" }, `Caliburn stopped the connection to ${info.host}, so that nothing you type there can be read by others.`),
     h("p", { class: "why", role: "alert" }, explanation(info)),
     h("div", { class: "actions" }, button("Go back", back, "primary")),
     h("details", {}, h("summary", {}, "Advanced"), unsafe)));

@@ -241,6 +241,17 @@ component SitePanel inherits Sheet {
                 }
                 Switch { y: 4px; checked: Shell.shield; toggled => { Shell.command("toggle-shield"); } }
             }
+            if Shell.web: HorizontalLayout {
+                spacing: 12px;
+                Icon { y: 10px; icon: Icons.lock; tint: Shell.strict ? Theme.primary : Theme.on-surface-variant; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Strict mode"; wrap: word-wrap; color: Theme.on-surface; }
+                    Text { text: Shell.strict ? "You do not know this site yet. It runs slower, with the riskiest part of the engine off." : "You trust this site. It runs at full speed."; wrap: word-wrap; font-size: Theme.label-md; color: Theme.on-surface-variant; }
+                }
+                Switch { y: 4px; checked: Shell.strict; toggled => { Shell.command("toggle-strict"); } }
+            }
             if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
             Divider { }
             VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }

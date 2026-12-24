@@ -1,8 +1,8 @@
 # AGENTS.md
 
-This file provides guidance to Codex when working with code in this repository.
+Guidance for working with the code in this repository.
 
-Prism is a Linux web browser: a Slint interface over an offscreen-rendered Chromium (CEF, via `cef-rs`). One Rust binary crate, edition 2024, MSRV 1.88, GPL-3.0-only.
+Caliburn is a Linux web browser that puts safety first and has to run well with 2 GB of memory: a Slint interface over an offscreen-rendered Chromium (CEF, via `cef-rs`). One Rust binary crate, edition 2024, MSRV 1.88, GPL-3.0-only.
 
 ## Commands
 
@@ -19,11 +19,25 @@ dbus-run-session -- cargo test --release --locked   # what CI runs
 
 - **Do not run `cargo fmt`.** The code is deliberately written wider than rustfmt's defaults and there is no rustfmt config; it would rewrite most of the tree.
 - MPRIS tests skip silently without a D-Bus session bus.
-- To try a build without touching the real profile, point `HOME` and `XDG_{CONFIG,DATA,CACHE}_HOME` at temporary folders. A second start on the same profile only hands its URL to the running Prism. Build before changing `HOME`, or rustup stops working.
+- To try a build without touching the real profile, point `HOME` and `XDG_{CONFIG,DATA,CACHE}_HOME` at temporary folders. A second start on the same profile only hands its URL to the running Caliburn. Build before changing `HOME`, or rustup stops working.
+
+## Safety rules
+
+These are decisions, not defaults. Do not weaken one to save memory, to make a site work or to make a test pass.
+
+- Chromium never runs without its sandbox (`main::refuse_without_sandbox`). There is no switch for it.
+- No public page opens over http without the user's yes (`sites::plain`, `cef_engine/insecure.rs`).
+- Nothing Caliburn downloads by itself is run: no engine, no scriptlets, no helper programs.
+- An address that a page chose is only fetched with `system::net::public_client`, never with `plain_client`.
+- A secret is never written next to what it opens. Without a keyring or a master password the vault refuses to save.
+- A page of Caliburn's own may only make the calls listed in `app::api::may_call`. Add to that list only what the page needs.
+- The DevTools pipe exists only if an extension is installed (`Launch::extensions`).
+- A site the user does not know runs without the just-in-time compiler (`Sites::trusts`). Only the user can make a site known: with a bookmark, a login or the switch in the site panel. Hosts where anybody can publish do not go into `well_known.rs`.
+- What a script or a page says about itself (its address, its origin) is not evidence. Use what Chromium reports (`cdp::Frames`).
 
 ## Release
 
-The version lives in `Cargo.toml` and `Cargo.lock` (the README's packaging examples repeat it). Pushing a `v<version>` tag runs `.github/workflows/release.yml`, which fails if tag and `Cargo.toml` differ, then builds tarball, deb, rpm and Arch packages with the `scripts/` also usable locally.
+The version lives in `Cargo.toml` and `Cargo.lock` (the README's packaging examples repeat it). Pushing a `v<version>` tag runs `.github/workflows/release.yml`, which fails if tag and `Cargo.toml` differ or `CHANGELOG.md` has no section for the version, then builds tarball, deb, rpm and Arch packages with the `scripts/` also usable locally.
 
 The CEF version is pinned in `Cargo.toml` (`cef`, `cef-dll-sys`) and in `build.rs` (`CEF_VERSION`); change them together.
 
@@ -52,7 +66,7 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 - `services::db()` is a mutex guard. In `match` and `if let` it lives until the end of the block, so locking it again inside deadlocks. Bind the result first. Take it after, not before, other locks.
 - In `app/`, `RefCell`s follow: borrow, copy out, release, then call into the UI or elsewhere.
 - Change settings through `set_config` / `update_config`, which persist and apply them live. A new setting needs a serde default and, if bounded, a clamp in `Config::normalized`.
-- Storage is SQLite (`<profile>/prism.db`); raise `SCHEMA_VERSION` in `storage/db.rs` when the schema changes.
+- Storage is SQLite (`<profile>/caliburn.db`); raise `SCHEMA_VERSION` in `storage/db.rs` when the schema changes.
 
 ### UI
 
@@ -62,29 +76,25 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 
 Chromium draws off screen. `cef_engine/surface.rs` turns frames into Slint textures by one of three paths: dmabuf (GPU), pixel upload, or pixel buffers when there is no OpenGL.
 
-### `prism://` pages
+### `caliburn://` pages
 
-HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and served by `app/internal.rs`; a new page is an entry in `PAGES` there. Pages call `prism://<page>/api/<call>`, answered on a worker thread by `app/api.rs`. Access control (frame origin plus per-run token) is in `cef_engine/pages.rs`; the CSP there forbids inline scripts.
+HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and served by `app/internal.rs`; a new page is an entry in `PAGES` there. Pages call `caliburn://<page>/api/<call>`, answered on a worker thread by `app/api.rs`. Access control (frame origin plus a token per page and run) is in `cef_engine/pages.rs`, and what each page may call in `app::api::may_call`; the CSP there forbids inline scripts.
 
 ### Getting code into web pages
 
-- `cef_engine/cdp.rs`: per-page DevTools session that registers Prism's content script (`extensions/content.js` ↔ `content.rs`, in an isolated world), userscripts and user styles (`extensions/userscripts/`).
-- `extensions/shim.js` ↔ `bridge.rs`: what installed extensions ask of Prism, over `prism-bridge://` (`prism://` is display-isolated, so they cannot fetch it). The caller is CEF's request initiator; custom schemes get no `Origin` header, and service workers' requests only reach the second request context made in `pages::register`. A changed shim reaches installed extensions through `crx::refresh` plus a disable/enable to re-register the worker.
-- `cef_engine/pipe.rs`: browser-wide DevTools over `--remote-debugging-pipe` (fds 3/4), the only way to load Chrome extensions at run time (`extensions/manager.rs`).
-- `hid/`: Prism's own `navigator.hid`, since CEF has no device chooser off screen.
+- `cef_engine/cdp.rs`: per-page DevTools session that registers Caliburn's content script (`extensions/content.js` ↔ `content.rs`, in an isolated world), userscripts and user styles (`extensions/userscripts/`).
+- `extensions/shim.js` ↔ `bridge.rs`: what installed extensions ask of Caliburn, over `caliburn-bridge://` (`caliburn://` is display-isolated, so they cannot fetch it). The caller is CEF's request initiator; custom schemes get no `Origin` header, and service workers' requests only reach the second request context made in `pages::register`. A changed shim reaches installed extensions through `crx::refresh` plus a disable/enable to re-register the worker.
+- `cef_engine/pipe.rs`: browser-wide DevTools over `--remote-debugging-pipe` (fds 3/4), the only way to load Chrome extensions at run time (`extensions/manager.rs`). Closed when no extension is installed, so the first one starts with the next launch.
+- `hid/`: Caliburn's own `navigator.hid`, since CEF has no device chooser off screen.
 
 ### Desktop notifications
 
-Chromium sends web notifications over D-Bus itself. `cef_engine/branding.rs` makes them Prism's: `CHROME_DESKTOP` (set in `main` before any thread) gives the desktop entry, a `ResourceBundleHandler` gives the name and the logo. The logo has to be a Lottie image (`assets/icons/prism-64x64.lottie.json`, redraw it when `prism.svg` changes), because Chromium ignores a PNG there. Its resource number `LOGO_ID` belongs to the pinned CEF version; a unit test checks it. Remove `CHROME_DESKTOP` from the environment of other programs Prism starts.
+Chromium sends web notifications over D-Bus itself. `cef_engine/branding.rs` makes them Caliburn's: `CHROME_DESKTOP` (set in `main` before any thread) gives the desktop entry, a `ResourceBundleHandler` gives the name and the logo. The logo has to be a Lottie image (`assets/icons/caliburn-64x64.lottie.json`, redraw it when `caliburn.svg` changes), because Chromium ignores a PNG there. Its resource number `LOGO_ID` belongs to the pinned CEF version; a unit test checks it. Remove `CHROME_DESKTOP` from the environment of other programs Caliburn starts.
 
 CEF drops a page's `window.focus()`. `extensions/focus_hook.js` reports it, and if `system/notifications.rs` saw a notification clicked just before, `App::come_forward` shows the tab and takes the focus with the click's activation token (`system/activation.rs`). A service worker's `clients.focus()` is not covered.
 
-### Optional CEF runtime (H.264/AAC)
-
-`cef_engine/runtime.rs`. Opt-in from `prism://settings`: downloads the `.tar.zst` named by the manifest at `MANIFEST_URL` (https, same host, SHA-256 and size checked, plain files only) into `<data>/cef-runtime/<release>-<sha8>/` and puts a copy of the Prism binary beside it. `libcef.so` is linked in (`DT_NEEDED`), so it cannot be swapped in-process: `main` calls `runtime::use_installed()` after `Cli::parse()` and `exec`s the copy (env `PRISM_CEF_RUNTIME`, `PRISM_REAL_EXE`). Use `updater::current_exe_path()`, never `current_exe()`, to name Prism for launchers and child processes. The copy must pass `--version` first; a start that never reaches `runtime::started()` (state `starting` pid dead) or a failed `start()` switches the runtime off and falls back to stock (`PRISM_STOCK_CEF=1` forces that). The runtime's CEF release must equal `CEF_VERSION` in `build.rs` (exported as `PRISM_CEF_VERSION`). Restart = `runtime::request_restart()` + quit; `main` re-execs after `cef::shutdown`. `scripts/pack-cef-runtime.sh` makes archive and manifest.
-
 ### Downloads
 
-Two transfer paths behind `downloads::Downloads`. Chromium handles everything by default. For large `GET` downloads from servers that serve byte ranges, `downloads/native.rs` cancels Chromium's stream and runs `downloads/segmented.rs`, carrying over cookies (read from CEF, never stored), `Referer` and `User-Agent`. Partial files are `<name>.prismpart` with resume data in `.prismpart.meta`; a download interrupted by a restart stays resumable.
+Two transfer paths behind `downloads::Downloads`. Chromium handles everything by default. For large `GET` downloads from servers that serve byte ranges, `downloads/native.rs` cancels Chromium's stream and runs `downloads/segmented.rs`, carrying over cookies (read from CEF, never stored), `Referer` and `User-Agent`. Partial files are `<name>.caliburnpart` with resume data in `.caliburnpart.meta`; a download interrupted by a restart stays resumable.
 
 `segmented.rs` must not use `crate::`: `tests/segmented_download.rs` compiles it on its own with `#[path]`.

@@ -1,8 +1,8 @@
 //! Asking the system who is at the keyboard: Polkit's `CheckAuthorization`.
 //!
-//! The question itself is shown by the desktop's authentication agent, so Prism
+//! The question itself is shown by the desktop's authentication agent, so Caliburn
 //! never sees the user's password. The action has to be known to Polkit: the
-//! packages install `packaging/io.github.egehansimarikk.prism.policy` into
+//! packages install `packaging/io.github.falaaaaaaafel.caliburn.policy` into
 //! `/usr/share/polkit-1/actions`. Without it (a per-user install of the portable
 //! tarball), and without an agent, the answer is that the system cannot ask,
 //! and `vault::auth` falls back to the master password.
@@ -15,13 +15,13 @@ use zbus::zvariant::Value;
 
 use crate::vault::auth::SystemCheck;
 
-pub const ACTION: &str = "io.github.egehansimarikk.prism.unlock-passwords";
+pub const ACTION: &str = "io.github.falaaaaaaafel.caliburn.unlock-passwords";
 
 const SERVICE: &str = "org.freedesktop.PolicyKit1";
 const PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 const ALLOW_USER_INTERACTION: u32 = 1;
-const CANCELLATION: &str = "prism-passwords";
+const CANCELLATION: &str = "caliburn-passwords";
 /// A question nobody answers must not keep the next one from being asked.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 

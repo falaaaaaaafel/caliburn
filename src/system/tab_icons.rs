@@ -1,5 +1,5 @@
-//! Icons for the tab strip: Prism's own logo on `prism://` pages, and the
-//! favicon a web page advertises, fetched by Prism, decoded and normalised to
+//! Icons for the tab strip: Caliburn's own logo on `caliburn://` pages, and the
+//! favicon a web page advertises, fetched by Caliburn, decoded and normalised to
 //! 32x32 RGBA.
 //!
 //! Only the pure pieces live here (URL choice, decoding, the fetch); the tab
@@ -15,16 +15,17 @@ use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 
 /// Edge of the stored icon, in pixels.
 pub const SIZE: u32 = 32;
-/// Largest icon file Prism downloads.
+/// Largest icon file Caliburn downloads.
 pub const MAX_BYTES: usize = 512 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Candidates tried per page before giving up.
 pub const MAX_ATTEMPTS: usize = 3;
 
-/// Tabs on Prism's own pages show the Prism logo.
+/// Tabs on Caliburn's own pages show the Caliburn logo.
 pub fn is_internal(url: &str) -> bool {
-    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("prism://"))
+    const SCHEME: &str = "caliburn://";
+    url.get(..SCHEME.len()).is_some_and(|s| s.eq_ignore_ascii_case(SCHEME))
 }
 
 /// `scheme://host[:port]` of an http(s) page: the key of the icon cache.
@@ -115,8 +116,8 @@ pub fn encode_png(rgba: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// May Prism fetch `icon` for a page on `page_host`? Public DNS names, or the
-/// page's own host, so a public page cannot make Prism probe the local network.
+/// May Caliburn fetch `icon` for a page on `page_host`? Public DNS names, or the
+/// page's own host, so a public page cannot make Caliburn probe the local network.
 fn allowed(icon: &url::Url, page_host: &str) -> bool {
     let Some(host) = icon.host_str().map(str::to_ascii_lowercase) else { return false };
     host == page_host || super::favicons::fetchable_host(&host)
@@ -136,7 +137,8 @@ pub async fn fetch(icon_url: &str, page_host: &str) -> Result<Vec<u8>> {
     if !matches!(parsed.scheme(), "http" | "https") || !allowed(&parsed, page_host) {
         bail!("icon host not allowed");
     }
-    let client = super::plain_client(TIMEOUT)?;
+    // A site in the local network may show an icon of its own; nobody else may fetch from there.
+    let client = if super::net::is_public(&parsed) { super::net::public_client(TIMEOUT)? } else { super::plain_client(TIMEOUT)? };
     let mut response = client.get(parsed).send().await?.error_for_status()?;
     if response.content_length().is_some_and(|n| n as usize > MAX_BYTES) {
         bail!("icon too large");
@@ -163,11 +165,11 @@ mod tests {
     }
 
     #[test]
-    fn prism_pages_are_internal() {
-        for url in ["prism://newtab/", "prism://settings", "prism://history", "prism://bookmarks", "prism://passwords", "prism://downloads", "prism://extensions", "prism://welcome", "PRISM://Welcome"] {
+    fn caliburn_pages_are_internal() {
+        for url in ["caliburn://newtab/", "caliburn://settings", "caliburn://history", "caliburn://bookmarks", "caliburn://passwords", "caliburn://downloads", "caliburn://extensions", "caliburn://welcome", "CALIBURN://Welcome"] {
             assert!(is_internal(url), "{url}");
         }
-        for url in ["https://prism.example/", "http://example.com/prism://", "about:blank", "", "prism:/x", "é"] {
+        for url in ["https://caliburn.example/", "http://example.com/caliburn://", "about:blank", "", "caliburn:/x", "é"] {
             assert!(!is_internal(url), "{url}");
         }
     }
@@ -176,7 +178,7 @@ mod tests {
     fn origin_is_scheme_host_port() {
         assert_eq!(origin_of("https://Example.com/a?b#c").as_deref(), Some("https://example.com"));
         assert_eq!(origin_of("http://localhost:8080/x").as_deref(), Some("http://localhost:8080"));
-        assert_eq!(origin_of("prism://newtab/"), None);
+        assert_eq!(origin_of("caliburn://newtab/"), None);
         assert_eq!(origin_of("not a url"), None);
     }
 

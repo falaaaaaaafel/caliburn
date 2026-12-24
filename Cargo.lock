@@ -842,6 +842,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "caliburn"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "aes 0.8.4",
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "base64 0.22.1",
+ "cbc 0.1.2",
+ "cef",
+ "cef-dll-sys",
+ "clap",
+ "des",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "glow 0.17.0",
+ "hmac 0.12.1",
+ "image",
+ "khronos-egl",
+ "libc",
+ "pbkdf2",
+ "psl",
+ "regex",
+ "reqwest",
+ "rfd",
+ "rsa",
+ "rusqlite",
+ "secret-service",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "slint",
+ "slint-build",
+ "smithay-clipboard",
+ "tempfile",
+ "tokio",
+ "toml",
+ "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wl-clipboard-rs",
+ "x11rb",
+ "zbus",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4633,60 +4686,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prism"
-version = "0.1.10"
-dependencies = [
- "adblock",
- "aes 0.8.4",
- "aes-gcm",
- "anyhow",
- "argon2",
- "base64 0.22.1",
- "cbc 0.1.2",
- "cef",
- "cef-dll-sys",
- "clap",
- "des",
- "dirs",
- "flate2",
- "futures-util",
- "glow 0.17.0",
- "hmac 0.12.1",
- "image",
- "khronos-egl",
- "libc",
- "pbkdf2",
- "regex",
- "reqwest",
- "rfd",
- "rsa",
- "rusqlite",
- "secret-service",
- "semver",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "slint",
- "slint-build",
- "smithay-clipboard",
- "tar",
- "tempfile",
- "tokio",
- "toml",
- "url",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wl-clipboard-rs",
- "x11rb",
- "zbus",
- "zeroize",
- "zip",
- "zstd",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7820,34 +7819,6 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
-]
-
-[[package]]
-name = "zstd"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "7.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
-dependencies = [
- "cc",
- "pkg-config",
 ]
 
 [[package]]

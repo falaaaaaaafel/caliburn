@@ -64,7 +64,7 @@ pub fn seek_target(seconds: f64, duration: f64) -> Option<f64> {
 }
 
 fn art_dir() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("prism"))
+    dirs::cache_dir().map(|d| d.join("caliburn"))
 }
 
 /// `mpris-art.<hash of the url>.<ext>`: a new name per picture, so that desktops reload it.
@@ -106,9 +106,9 @@ async fn download(client: &reqwest::Client, url: &str) -> anyhow::Result<(String
 }
 
 /// The first of `candidates` that can be decoded. Failing that, the first that downloaded at all:
-/// the desktop may know a format that Prism does not.
+/// the desktop may know a format that Caliburn does not.
 async fn find_art(candidates: &[String]) -> Option<Found> {
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).user_agent(concat!("Prism/", env!("CARGO_PKG_VERSION"))).build().ok()?;
+    let client = crate::system::net::public_client(std::time::Duration::from_secs(10)).ok()?;
     let mut undecoded = None;
     for url in candidates {
         // Without the query, which only holds signatures.
@@ -116,7 +116,7 @@ async fn find_art(candidates: &[String]) -> Option<Found> {
         let (content_type, body) = match download(&client, url).await {
             Ok(found) => found,
             Err(err) => {
-                eprintln!("prism: artwork: {name}: {err:#}");
+                eprintln!("caliburn: artwork: {name}: {err:#}");
                 continue;
             }
         };
@@ -128,7 +128,7 @@ async fn find_art(candidates: &[String]) -> Option<Found> {
         if decoded {
             return Some(found);
         }
-        eprintln!("prism: artwork: {name}: cannot decode {}", found.content_type);
+        eprintln!("caliburn: artwork: {name}: cannot decode {}", found.content_type);
         undecoded.get_or_insert(found);
     }
     undecoded
@@ -230,7 +230,7 @@ impl Media {
         let Some(services) = crate::services::try_get() else { return };
         services.runtime.spawn(async move {
             let Some(found) = find_art(&candidates).await else { return };
-            let Ok(path) = store_art(&found).await.inspect_err(|err| eprintln!("prism: artwork: could not be saved: {err}")) else { return };
+            let Ok(path) = store_art(&found).await.inspect_err(|err| eprintln!("caliburn: artwork: could not be saved: {err}")) else { return };
             let url = &candidates[0];
             let media = &crate::services::get().media;
             let keep: Vec<String> = {
@@ -315,10 +315,10 @@ impl Media {
         }
     }
 
-    /// Offer the player on the session bus for as long as this future runs (Prism's lifetime).
+    /// Offer the player on the session bus for as long as this future runs (Caliburn's lifetime).
     /// Both names are taken at startup and kept: a player that is idle reports `Stopped`.
     pub async fn serve(&'static self) -> zbus::Result<()> {
-        self.serve_as(&format!("org.mpris.MediaPlayer2.prism.instance{}", std::process::id())).await
+        self.serve_as(&format!("org.mpris.MediaPlayer2.caliburn.instance{}", std::process::id())).await
     }
 
     /// [`serve`](Self::serve) under a chosen instance name.
@@ -331,11 +331,11 @@ impl Media {
             .await?;
         // The plain name is shared by every profile's process: the first one gets it.
         if let Err(err) = bus.request_name(SHARED_NAME).await {
-            eprintln!("prism: mpris: {SHARED_NAME} is taken by another Prism ({err}); {name} stays available");
+            eprintln!("caliburn: mpris: {SHARED_NAME} is taken by another Caliburn ({err}); {name} stays available");
         }
         loop {
             if let Err(err) = self.emit_changes(&bus).await {
-                eprintln!("prism: mpris: could not emit PropertiesChanged: {err}");
+                eprintln!("caliburn: mpris: could not emit PropertiesChanged: {err}");
             }
             self.changed.notified().await;
         }
@@ -360,7 +360,7 @@ impl Media {
     }
 }
 
-const SHARED_NAME: &str = "org.mpris.MediaPlayer2.prism";
+const SHARED_NAME: &str = "org.mpris.MediaPlayer2.caliburn";
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 
@@ -386,11 +386,11 @@ impl Root {
     }
     #[zbus(property)]
     fn identity(&self) -> &str {
-        "Prism"
+        "Caliburn"
     }
     #[zbus(property)]
     fn desktop_entry(&self) -> &str {
-        "prism"
+        "caliburn"
     }
     #[zbus(property)]
     fn supported_uri_schemes(&self) -> Vec<String> {
@@ -430,7 +430,7 @@ fn metadata(view: ViewId, state: &State, local_art: Option<&str>) -> HashMap<Str
 }
 
 fn track_path(view: ViewId) -> String {
-    format!("/org/prism/track/{view}")
+    format!("/org/caliburn/track/{view}")
 }
 
 fn micros(seconds: f64) -> i64 {
@@ -557,8 +557,8 @@ mod tests {
     #[test]
     fn art_url_is_the_local_file() {
         let state = State { title: "Song".into(), art: "https://i.ytimg.com/vi/x/hq.jpg".into(), ..State::default() };
-        let uri = art_uri(std::path::Path::new("/home/me/.cache/prism/mpris-art.0a1b2c.jpg")).unwrap();
-        assert_eq!(uri, "file:///home/me/.cache/prism/mpris-art.0a1b2c.jpg");
+        let uri = art_uri(std::path::Path::new("/home/me/.cache/caliburn/mpris-art.0a1b2c.jpg")).unwrap();
+        assert_eq!(uri, "file:///home/me/.cache/caliburn/mpris-art.0a1b2c.jpg");
         let map = metadata(1, &state, Some(&uri));
         assert_eq!(map["mpris:artUrl"], OwnedValue::try_from(Value::from(uri.as_str())).unwrap());
         assert!(!metadata(1, &state, None).contains_key("mpris:artUrl"), "remote pictures are not offered");
@@ -667,7 +667,7 @@ mod tests {
                 eprintln!("mpris test server stopped: {err}");
             }
         });
-        let name = format!("org.mpris.MediaPlayer2.prism.instance{}", std::process::id());
+        let name = format!("org.mpris.MediaPlayer2.caliburn.instance{}", std::process::id());
         let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
         let bus_name: zbus::names::BusName = name.as_str().try_into().unwrap();
         let mut registered = false;
@@ -713,6 +713,6 @@ mod tests {
         assert_eq!(seen, Ok(true), "PropertiesChanged for PlaybackStatus did not arrive");
 
         let root = zbus::proxy::Builder::<zbus::Proxy>::new(&client).destination(name.as_str()).unwrap().path(PATH).unwrap().interface("org.mpris.MediaPlayer2").unwrap().cache_properties(zbus::proxy::CacheProperties::No).build().await.unwrap();
-        assert_eq!(root.get_property::<String>("Identity").await.unwrap(), "Prism");
+        assert_eq!(root.get_property::<String>("Identity").await.unwrap(), "Caliburn");
     }
 }

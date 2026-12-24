@@ -2,10 +2,10 @@
 //!
 //! Icons are fetched from the sites themselves (a host the user visited or
 //! pinned: its home page, then `/favicon.ico`), never from a third-party
-//! favicon service, and cached in `~/.cache/prism/favicons/<host>.<ext>`. A
+//! favicon service, and cached in `~/.cache/caliburn/favicons/<host>.<ext>`. A
 //! `<host>.none` marker records a failure so it is retried only after a week.
 //! Only public host names are fetched: IP addresses and `localhost` get the
-//! letter badge, so a page cannot make Prism probe the local network.
+//! letter badge, so a page cannot make Caliburn probe the local network.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -21,7 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const EXTENSIONS: [&str; 6] = ["png", "ico", "svg", "jpg", "webp", "gif"];
 
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".cache")).join("prism").join("favicons")
+    dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".cache")).join("caliburn").join("favicons")
 }
 
 /// Host names worth fetching an icon for: DNS names only, safe as a file name.
@@ -91,7 +91,7 @@ pub fn store(dir: &Path, host: &str, png: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The cached icon for Prism's own toolbar, in a format it can draw.
+/// The cached icon for Caliburn's own toolbar, in a format it can draw.
 pub fn image(dir: &Path, host: &str) -> Option<slint::Image> {
     if !fetchable_host(host) {
         return None;
@@ -199,7 +199,7 @@ pub async fn fetch(dir: &Path, host: &str) -> Result<()> {
 }
 
 async fn download(host: &str) -> Result<(&'static str, Vec<u8>)> {
-    let client = super::plain_client(TIMEOUT)?;
+    let client = super::net::public_client(TIMEOUT)?;
     let home = url::Url::parse(&format!("https://{host}/"))?;
     let mut candidates = Vec::new();
     if let Ok(response) = client.get(home.clone()).send().await
@@ -210,7 +210,7 @@ async fn download(host: &str) -> Result<(&'static str, Vec<u8>)> {
             }
         }
     candidates.push(home.join("/favicon.ico")?);
-    for url in candidates.into_iter().take(4) {
+    for url in candidates.into_iter().filter(super::net::is_public).take(4) {
         let Ok(response) = client.get(url).send().await else { continue };
         if !response.status().is_success() || response.content_length().is_some_and(|n| n as usize > ICON_LIMIT) {
             continue;

@@ -1,16 +1,16 @@
-// Prism's script in every page. It runs in an isolated world: the page cannot
-// see or call it. Messages to Prism go through __prismSend, answers arrive in
-// __prismReceive.
+// Caliburn's script in every page. It runs in an isolated world: the page cannot
+// see or call it. Messages to Caliburn go through __caliburnSend, answers arrive in
+// __caliburnReceive.
 (() => {
   "use strict";
-  if (globalThis.__prism || !/^https?:$/.test(location.protocol)) return;
-  const raw = globalThis.__prismSend;
+  if (globalThis.__caliburn || !/^https?:$/.test(location.protocol)) return;
+  const raw = globalThis.__caliburnSend;
   const top = window.top === window;
   const send = (t, data) => {
     try { raw(JSON.stringify({ t, top, url: location.href, ...data })); } catch { /* the page is going away */ }
   };
   const handlers = {};
-  globalThis.__prismReceive = (json) => {
+  globalThis.__caliburnReceive = (json) => {
     const message = JSON.parse(json);
     if (message && handlers[message.t]) handlers[message.t](message);
   };
@@ -232,7 +232,7 @@
   let last = "";
   // Actually producing sound or picture: not paused, not finished, and with data to play.
   const isPlaying = (el) => !el.paused && !el.ended && el.readyState >= 2;
-  // A picture's address as http(s), or "" (`blob:` and `data:` cannot be fetched by Prism).
+  // A picture's address as http(s), or "" (`blob:` and `data:` cannot be fetched by Caliburn).
   const address = (src) => {
     if (!src) return "";
     try {
@@ -242,7 +242,7 @@
       return "";
     }
   };
-  // The player's own artwork, the largest of a type Prism can decode; the page's picture otherwise.
+  // The player's own artwork, the largest of a type Caliburn can decode; the page's picture otherwise.
   const artworkOf = (el, meta) => {
     const side = (a) => Math.max(0, ...String(a.sizes || "").split(/\s+/).map((s) => parseInt(s, 10) || 0));
     const listed = Array.from(meta?.artwork ?? [])
@@ -415,7 +415,7 @@
     let installed = new Set();
     handlers.installed = (m) => { installed = new Set(m.ids); place(); };
     let own = null;
-    const label = () => (installed.has(current()) ? "Remove from Prism" : "Add to Prism");
+    const label = () => (installed.has(current()) ? "Remove from Caliburn" : "Add to Caliburn");
     const place = () => {
       const id = current();
       if (!id) { own?.remove(); own = null; return; }
@@ -460,9 +460,9 @@
   };
   if (top && location.hostname === "chromewebstore.google.com") store();
 
-  // ---------------- Called by Prism ----------------
+  // ---------------- Called by Caliburn ----------------
 
-  Object.defineProperty(globalThis, "__prism", {
+  Object.defineProperty(globalThis, "__caliburn", {
     value: Object.freeze({
       article,
       hasLogin: () => passwords().length > 0,

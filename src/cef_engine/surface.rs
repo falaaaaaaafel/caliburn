@@ -71,7 +71,7 @@ pub fn init_shared_context(window: u32) {
     registry().entry(window).or_insert_with(|| match Gl::from_current() {
         Ok(gl) => Some(Arc::new(gl)),
         Err(err) => {
-            eprintln!("prism: no shared OpenGL context ({err}); pages are drawn from memory");
+            eprintln!("caliburn: no shared OpenGL context ({err}); pages are drawn from memory");
             None
         }
     });

@@ -1,13 +1,15 @@
-//! The `prism://` scheme: built-in pages and their JSON API.
+//! The `caliburn://` scheme: built-in pages and their JSON API.
 //!
-//! A page at `prism://settings/` talks to `prism://settings/api/<call>`, so
+//! A page at `caliburn://settings/` talks to `caliburn://settings/api/<call>`, so
 //! everything is same-origin. Three things keep web pages out: the scheme is
 //! display-isolated (the web cannot link to or embed it), API calls must come
-//! from a `prism://` frame, and they must carry a token that only the served
-//! pages contain.
+//! from a `caliburn://` frame, and they must carry a token that only the served
+//! pages contain. Every page has a token of its own, good only for the calls
+//! that page needs (`app::api::may_call`): a hole in the reader, which shows
+//! what a site wrote, does not lead to the passwords.
 //!
 //! Extensions cannot use this scheme: Chromium does not let another origin fetch
-//! from a display-isolated one. Their calls go to `prism-bridge://bridge/`, which
+//! from a display-isolated one. Their calls go to `caliburn-bridge://bridge/`, which
 //! is not isolated and answers installed extensions only (see `extensions::bridge`).
 
 use std::sync::{Arc, Mutex};
@@ -20,9 +22,9 @@ use super::view::lock;
 use super::text;
 use crate::services;
 
-pub const SCHEME: &str = "prism";
+pub const SCHEME: &str = "caliburn";
 /// Must match `shim.js` and the CSP source in `crx.rs`.
-pub const BRIDGE_SCHEME: &str = "prism-bridge";
+pub const BRIDGE_SCHEME: &str = "caliburn-bridge";
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
                    connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -50,15 +52,15 @@ impl Response {
     }
 }
 
-/// `(host, path)` of a prism:// address, query and fragment removed.
+/// `(host, path)` of a caliburn:// address, query and fragment removed.
 pub fn split(url: &str) -> Option<(String, String)> {
-    let rest = url.strip_prefix("prism://")?;
+    let rest = url.strip_prefix("caliburn://")?;
     let rest = rest.split(['?', '#']).next()?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     Some((host.to_ascii_lowercase(), path.to_string()))
 }
 
-/// The call of a `prism-bridge://bridge/<call>` address.
+/// The call of a `caliburn-bridge://bridge/<call>` address.
 fn bridge_call(url: &str) -> Option<String> {
     let rest = url.strip_prefix(BRIDGE_SCHEME)?.strip_prefix("://bridge/")?;
     Some(rest.split(['?', '#']).next().unwrap_or_default().to_string())
@@ -175,14 +177,21 @@ fn post_body(request: &Request) -> Zeroizing<Vec<u8>> {
     out
 }
 
-/// Whether an API call may be answered. The token is the credential: it is random per
-/// process and only appears in the pages this scheme serves, so a web page cannot know it.
+/// The token of one page, made from the secret of this process.
+pub fn token_for(secret: &str, page: &str) -> String {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::new().chain_update(secret).chain_update([0]).chain_update(page).finalize();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether an API call to `caliburn://<page>/api/` may be answered. The token is the credential: it is
+/// random per process and only appears in the page itself, so a web page cannot know it.
 /// The frame's address is a second check, but CEF reports it as empty until the
 /// navigation commits, and a page's first `fetch` can run before that. Empty is
-/// therefore accepted; any other address must be a `prism://` page.
-fn trusted_caller(frame_url: Option<&str>, sent_token: &str, token: &str) -> bool {
-    let frame_ok = frame_url.is_none_or(|url| url.is_empty() || url.starts_with("prism://"));
-    frame_ok && !token.is_empty() && sent_token == token
+/// therefore accepted; any other address must be that very page.
+fn trusted_caller(frame_url: Option<&str>, sent_token: &str, secret: &str, page: &str) -> bool {
+    let frame_ok = frame_url.is_none_or(|url| url.is_empty() || split(url).is_some_and(|(host, _)| host == page));
+    frame_ok && !secret.is_empty() && sent_token == token_for(secret, page)
 }
 
 wrap_scheme_handler_factory! {
@@ -195,17 +204,17 @@ wrap_scheme_handler_factory! {
         ) -> Option<ResourceHandler> {
             let request = request?;
             let url = text(request.url());
-            // `prism-bridge://` is answered in `bridge_requests`, where the caller is known.
+            // `caliburn-bridge://` is answered in `bridge_requests`, where the caller is known.
             let (host, path) = split(&url)?;
             let header = |name: &str| text(request.header_by_name(Some(&name.into())));
             if let Some(call) = path.strip_prefix("api/") {
                 let frame_url = frame.map(|f| text(f.url()));
-                let trusted = trusted_caller(frame_url.as_deref(), &header("X-Prism-Token"), &services::get().token);
+                let trusted = trusted_caller(frame_url.as_deref(), &header("X-Caliburn-Token"), &services::get().secret, &host);
                 if !trusted {
                     return Some(respond(Response::error(403, "not allowed")));
                 }
                 let (call, body) = (call.to_string(), post_body(request));
-                return Some(respond_later(move || crate::app::api::answer(&call, &body)));
+                return Some(respond_later(move || crate::app::api::answer(&host, &call, &body)));
             }
             Some(respond_later(move || crate::app::internal::page(&host, &path, &url)))
         }
@@ -237,7 +246,7 @@ wrap_resource_request_handler! {
     }
 }
 
-/// The handler for a `prism-bridge://` request. It is chosen here and not by the
+/// The handler for a `caliburn-bridge://` request. It is chosen here and not by the
 /// scheme factory, because Chromium tells only request handlers who is asking:
 /// a custom scheme gets no `Origin` header.
 pub fn bridge_requests(request: Option<&mut Request>, initiator: Option<&CefString>) -> Option<ResourceRequestHandler> {
@@ -276,13 +285,13 @@ pub fn release() {
 pub fn register() {
     for scheme in [SCHEME, BRIDGE_SCHEME] {
         if register_scheme_handler_factory(Some(&scheme.into()), None, Some(&mut Factory::new())) != 1 {
-            eprintln!("prism: the {scheme}:// addresses could not be registered");
+            eprintln!("caliburn: the {scheme}:// addresses could not be registered");
         }
     }
     let mut global = request_context_get_global_context();
     let shared = request_context_cef_create_context_shared(global.as_mut(), Some(&mut WorkerRequests::new()));
     if shared.is_none() {
-        eprintln!("prism: extensions cannot reach Prism from the background");
+        eprintln!("caliburn: extensions cannot reach Caliburn from the background");
     }
     *lock(&WORKERS) = shared;
 }
@@ -292,30 +301,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn api_callers_need_the_token_and_no_foreign_frame() {
-        assert!(trusted_caller(Some("prism://newtab/"), "abc", "abc"));
-        assert!(trusted_caller(Some(""), "abc", "abc"), "the frame address is empty before commit");
-        assert!(trusted_caller(None, "abc", "abc"));
-        assert!(!trusted_caller(Some("https://evil.test/"), "abc", "abc"));
-        assert!(!trusted_caller(Some("prism://newtab/"), "", "abc"));
-        assert!(!trusted_caller(Some("prism://newtab/"), "abd", "abc"));
-        assert!(!trusted_caller(Some("prism://newtab/"), "", ""));
+    fn api_callers_need_the_token_of_their_own_page() {
+        let token = token_for("secret", "newtab");
+        let ok = |frame: Option<&str>, token: &str, page: &str| trusted_caller(frame, token, "secret", page);
+        assert!(ok(Some("caliburn://newtab/"), &token, "newtab"));
+        assert!(ok(Some(""), &token, "newtab"), "the frame address is empty before commit");
+        assert!(ok(None, &token, "newtab"));
+        assert!(!ok(Some("https://evil.test/"), &token, "newtab"));
+        assert!(!ok(Some("caliburn://newtab/"), "", "newtab"));
+        // One page's token opens nothing on another page.
+        assert!(!ok(Some("caliburn://settings/"), &token, "settings"));
+        assert!(!ok(None, &token, "passwords"));
+        assert!(!ok(Some("caliburn://reader/"), &token, "newtab"));
+        assert!(!trusted_caller(None, &token_for("", "newtab"), "", "newtab"), "no secret, no answer");
     }
 
     #[test]
     fn extensions_have_a_scheme_of_their_own() {
-        assert_eq!(bridge_call("prism-bridge://bridge/tabs?x#y").as_deref(), Some("tabs"));
-        assert_eq!(bridge_call("prism://bridge/tabs"), None);
-        assert_eq!(bridge_call("prism-bridge://settings/api/save"), None);
-        assert_eq!(split("prism-bridge://bridge/tabs"), None);
+        assert_eq!(bridge_call("caliburn-bridge://bridge/tabs?x#y").as_deref(), Some("tabs"));
+        assert_eq!(bridge_call("caliburn://bridge/tabs"), None);
+        assert_eq!(bridge_call("caliburn-bridge://settings/api/save"), None);
+        assert_eq!(split("caliburn-bridge://bridge/tabs"), None);
     }
 
     #[test]
-    fn prism_addresses_are_split() {
-        assert_eq!(split("prism://Settings/api/save?x=1#y"), Some(("settings".into(), "api/save".into())));
-        assert_eq!(split("prism://newtab"), Some(("newtab".into(), String::new())));
-        assert_eq!(split("https://prism/"), None);
-        assert_eq!(query("prism://reader/?id=a%20b&x=2#f", "id").as_deref(), Some("a b"));
-        assert_eq!(query("prism://reader/", "id"), None);
+    fn caliburn_addresses_are_split() {
+        assert_eq!(split("caliburn://Settings/api/save?x=1#y"), Some(("settings".into(), "api/save".into())));
+        assert_eq!(split("caliburn://newtab"), Some(("newtab".into(), String::new())));
+        assert_eq!(split("https://caliburn/"), None);
+        assert_eq!(query("caliburn://reader/?id=a%20b&x=2#f", "id").as_deref(), Some("a b"));
+        assert_eq!(query("caliburn://reader/", "id"), None);
     }
 }

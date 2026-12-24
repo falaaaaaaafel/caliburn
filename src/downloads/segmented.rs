@@ -1,7 +1,7 @@
 //! The segmented engine: parallel HTTP range requests written in place into
-//! `<name>.prismpart`, with `<name>.prismpart.meta` saying how far each segment got.
+//! `<name>.caliburnpart`, with `<name>.caliburnpart.meta` saying how far each segment got.
 //!
-//! It knows nothing about the rest of Prism, so that `tests/segmented_download.rs`
+//! It knows nothing about the rest of Caliburn, so that `tests/segmented_download.rs`
 //! can drive it against a local server.
 
 use std::fs::{File, OpenOptions};
@@ -100,7 +100,7 @@ pub struct Chunk {
     pub end: u64,
 }
 
-/// `<name>.prismpart.meta`.
+/// `<name>.caliburnpart.meta`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
     /// The address before redirects: it can issue a fresh signed link.
@@ -177,11 +177,11 @@ fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
 }
 
 pub fn part_path(target: &Path) -> PathBuf {
-    with_suffix(target, ".prismpart")
+    with_suffix(target, ".caliburnpart")
 }
 
 pub fn meta_path(target: &Path) -> PathBuf {
-    with_suffix(target, ".prismpart.meta")
+    with_suffix(target, ".caliburnpart.meta")
 }
 
 pub fn load(target: &Path) -> Result<Meta> {
@@ -194,7 +194,7 @@ pub fn load(target: &Path) -> Result<Meta> {
 
 /// Replaced in one step, so a crash leaves the old or the new one.
 fn save(target: &Path, meta: &Meta) -> io::Result<()> {
-    let temporary = with_suffix(target, ".prismpart.meta~");
+    let temporary = with_suffix(target, ".caliburnpart.meta~");
     // Signed links are credentials.
     let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
     file.write_all(&serde_json::to_vec(meta).map_err(io::Error::other)?)?;
@@ -218,7 +218,7 @@ pub fn reserve(target: &Path, meta: &Meta) -> io::Result<()> {
 pub fn discard(target: &Path) {
     let _ = std::fs::remove_file(part_path(target));
     let _ = std::fs::remove_file(meta_path(target));
-    let _ = std::fs::remove_file(with_suffix(target, ".prismpart.meta~"));
+    let _ = std::fs::remove_file(with_suffix(target, ".caliburnpart.meta~"));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

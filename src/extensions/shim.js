@@ -1,15 +1,15 @@
-// Added by Prism to the extensions it installs. Chromium's tabs and windows
-// APIs describe Chromium's own tab strip, which Prism does not have; these
-// replacements ask Prism instead. Everything else is left as it is.
+// Added by Caliburn to the extensions it installs. Chromium's tabs and windows
+// APIs describe Chromium's own tab strip, which Caliburn does not have; these
+// replacements ask Caliburn instead. Everything else is left as it is.
 (function () {
   "use strict";
   var api = globalThis.chrome;
-  if (!api || !api.runtime || !api.runtime.id || globalThis.__prismShim) return;
-  Object.defineProperty(globalThis, "__prismShim", { value: true });
+  if (!api || !api.runtime || !api.runtime.id || globalThis.__caliburnShim) return;
+  Object.defineProperty(globalThis, "__caliburnShim", { value: true });
   var HELPER = "__HELPER__";
 
   function call(method, body) {
-    return fetch("prism-bridge://bridge/" + method, { method: "POST", body: JSON.stringify(body || {}) })
+    return fetch("caliburn-bridge://bridge/" + method, { method: "POST", body: JSON.stringify(body || {}) })
       .then(function (r) { return r.json(); })
       .then(function (r) { if (r.error) throw new Error(r.error); return r.result; });
   }
@@ -21,7 +21,7 @@
       if (typeof args[args.length - 1] === "function") callback = args.pop();
       var promise = fn.apply(null, args);
       if (!callback) return promise;
-      promise.then(callback, function (e) { console.warn("Prism:", name, e.message); callback(); });
+      promise.then(callback, function (e) { console.warn("Caliburn:", name, e.message); callback(); });
     };
     try { object[name] = wrapped; } catch (e) {}
     if (object[name] !== wrapped) {
@@ -96,7 +96,7 @@
   replace(api.runtime, "openOptionsPage", function () { return call("options"); });
 
   // Chromium would open the uninstall page in a window of its own, outside
-  // Prism. None is kept; an address set earlier is cleared.
+  // Caliburn. None is kept; an address set earlier is cleared.
   var setUninstallURL = api.runtime.setUninstallURL;
   replace(api.runtime, "setUninstallURL", function () {
     return Promise.resolve(setUninstallURL.call(api.runtime, "")).catch(function () {});
@@ -115,7 +115,7 @@
     replace(action, "openPopup", function () { return call("popup"); });
   }
 
-  // Events Chromium cannot send because the change happens in Prism.
+  // Events Chromium cannot send because the change happens in Caliburn.
   var listeners = { clicked: [] };
   function event(object, name, key) {
     if (!object || !object[name]) return;
@@ -149,8 +149,8 @@
   // A service worker must register this at once so that a message can wake it.
   if (typeof document === "undefined" && api.runtime.onMessageExternal) {
     api.runtime.onMessageExternal.addListener(function (message, sender, reply) {
-      if (!sender || sender.id !== HELPER || !message || !message.prism) return;
-      (listeners[message.prism] || []).slice().forEach(function (fn) {
+      if (!sender || sender.id !== HELPER || !message || !message.caliburn) return;
+      (listeners[message.caliburn] || []).slice().forEach(function (fn) {
         try { fn.apply(null, message.args || []); } catch (e) { console.error(e); }
       });
       reply(true);

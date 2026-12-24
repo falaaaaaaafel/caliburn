@@ -5,7 +5,7 @@ use std::net::IpAddr;
 /// Schemes that are opened as typed. `javascript:` is missing on purpose:
 /// pasted scripts are a classic way to steal accounts.
 const SCHEMES: [&str; 9] =
-    ["http://", "https://", "file://", "about:", "data:", "view-source:", "prism://", "chrome-extension://", "blob:"];
+    ["http://", "https://", "file://", "about:", "data:", "view-source:", "caliburn://", "chrome-extension://", "blob:"];
 
 pub enum Target {
     Url(String),
@@ -87,20 +87,24 @@ pub fn resolve(input: &str, template: &str) -> Option<String> {
     })
 }
 
-/// The address as shown in the address bar.
-/// The address a tab is about: the warning page stands in for the site whose certificate was refused.
+/// The address a tab is about: a warning page stands in for the site it warns of.
 pub fn shown(url: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(original) = crate::cef_engine::insecure::parse_page_address(url) {
+        return original.into();
+    }
     match crate::cef_engine::certs::parse_page_address(url) {
         Some((_, original)) if !original.is_empty() => original.into(),
         _ => url.into(),
     }
 }
 
+/// The address as shown in the address bar. Empty only on a new tab: a pop-up without an address says
+/// `about:blank`, because what is in it was written by the page that opened it.
 pub fn display(url: &str) -> String {
     let url = &*shown(url);
     match url {
-        "about:blank" | "prism://newtab/" | "prism://newtab" => String::new(),
-        _ => url.strip_prefix("prism://").map_or_else(|| url.to_string(), |rest| format!("prism://{}", rest.trim_end_matches('/'))),
+        "caliburn://newtab/" | "caliburn://newtab" => String::new(),
+        _ => url.strip_prefix("caliburn://").map_or_else(|| url.to_string(), |rest| format!("caliburn://{}", rest.trim_end_matches('/'))),
     }
 }
 
@@ -117,8 +121,11 @@ mod tests {
         let page = crate::cef_engine::certs::page_address(3, "https://bad.test/x?y=1");
         assert_eq!(display(&page), "https://bad.test/x?y=1");
         assert_eq!(&*shown(&page), "https://bad.test/x?y=1");
-        assert_eq!(display("prism://certerror/"), "prism://certerror");
+        assert_eq!(display("caliburn://certerror/"), "caliburn://certerror");
         assert_eq!(&*shown("https://ok.test/"), "https://ok.test/");
+        let page = crate::cef_engine::insecure::page_address("http://old.test/x", crate::cef_engine::insecure::Why::Failed);
+        assert_eq!((display(&page).as_str(), &*shown(&page)), ("http://old.test/x", "http://old.test/x"));
+        assert_eq!((display("about:blank").as_str(), display("caliburn://newtab/").as_str()), ("about:blank", ""));
     }
 
     #[test]
@@ -131,7 +138,7 @@ mod tests {
         assert_eq!(go("8.8.8.8"), "https://8.8.8.8");
         assert_eq!(go("[::1]:8080"), "http://[::1]:8080");
         assert_eq!(go("nas:5000"), "https://nas:5000");
-        assert_eq!(go("prism://settings"), "prism://settings");
+        assert_eq!(go("caliburn://settings"), "caliburn://settings");
         assert_eq!(go("view-source:https://a.test"), "view-source:https://a.test");
         assert!(resolve("  ", "x").is_none());
     }
@@ -154,8 +161,8 @@ mod tests {
 
     #[test]
     fn internal_addresses_are_shown_short() {
-        assert_eq!(display("prism://newtab/"), "");
-        assert_eq!(display("prism://settings/"), "prism://settings");
+        assert_eq!(display("caliburn://newtab/"), "");
+        assert_eq!(display("caliburn://settings/"), "caliburn://settings");
         assert_eq!(display("https://a.test/"), "https://a.test/");
     }
 }

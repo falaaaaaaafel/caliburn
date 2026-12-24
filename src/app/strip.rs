@@ -116,7 +116,7 @@ impl Tab {
         }
         match self.url.as_str() {
             "" | "about:blank" => "New Tab".into(),
-            url if url.starts_with("prism://newtab") => "New Tab".into(),
+            url if url.starts_with("caliburn://newtab") => "New Tab".into(),
             url => Some(crate::services::host_of(url)).filter(|h| !h.is_empty()).unwrap_or_else(|| url.to_string()),
         }
     }

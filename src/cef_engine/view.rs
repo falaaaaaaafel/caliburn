@@ -2,11 +2,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use cef::*;
 use serde_json::{Value, json};
 
-use super::client::{EngineEvent, PrismClient};
+use super::client::{EngineEvent, CaliburnClient};
 use super::surface::Surface;
 use super::{FRAME_RATE, cdp, emit, hardware_usable, history, on_ui};
 
@@ -48,17 +49,19 @@ pub struct Inner {
     pub blocked: AtomicU32,
     /// The http address an automatic https upgrade started from.
     pub upgraded_from: Mutex<Option<String>>,
-    /// The https address whose certificate error ended an upgrade.
+    /// The https address whose certificate error already opened the page about http.
     pub undone_upgrade: Mutex<Option<String>>,
     pub hardware: bool,
     /// The window that shows the page.
     window: AtomicU32,
     /// A `Frame` event is already on its way to the UI.
     pub frame_pending: AtomicBool,
-    /// A drag that started inside the page and that Prism plays through itself.
+    /// A drag that started inside the page and that Caliburn plays through itself.
     pub dragging: Mutex<Option<DragData>>,
     /// The left button is down, as far as Chromium has been told (written on the CEF UI thread).
     pub left_down: AtomicBool,
+    /// The last click or key press in the page.
+    pub touched: Mutex<Option<Instant>>,
     /// The page took the last drag position as a target.
     pub drag_accepted: AtomicBool,
     width: AtomicI32,
@@ -112,6 +115,7 @@ impl View {
             frame_pending: AtomicBool::new(false),
             dragging: Mutex::default(),
             left_down: AtomicBool::new(false),
+            touched: Mutex::default(),
             drag_accepted: AtomicBool::new(false),
             width: AtomicI32::new(geometry.width.max(1)),
             height: AtomicI32::new(geometry.height.max(1)),
@@ -130,7 +134,7 @@ impl View {
         on_ui(move || {
             let ok = browser_host_create_browser(
                 Some(&created.window_info()),
-                Some(&mut PrismClient::new(created.clone())),
+                Some(&mut CaliburnClient::new(created.clone())),
                 Some(&history::BLANK.into()),
                 Some(&browser_settings()),
                 None,
@@ -350,14 +354,20 @@ impl View {
         self.with_host(|_, host| host.close_browser(0));
     }
 
-    /// Evaluate in Prism's isolated world of the top document.
+    /// Did the user just click or type in this page? As long as Chromium itself counts it.
+    pub fn just_touched(&self) -> bool {
+        lock(&self.touched).is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+    }
+
+    /// Evaluate in Caliburn's isolated world of the top document. Never with `userGesture`: that marks
+    /// the page as just clicked, and it could open windows, play sound and ask for the screen.
     pub fn eval_isolated(&self, code: String, done: impl FnOnce(Option<Value>) + Send + 'static) {
         let Some(context) = self.cdp.main_context() else {
             done(None);
             return;
         };
         let params = json!({
-            "expression": code, "contextId": context, "returnByValue": true, "awaitPromise": true, "userGesture": true
+            "expression": code, "contextId": context, "returnByValue": true, "awaitPromise": true
         });
         cdp::call(self, None, "Runtime.evaluate", params, move |reply| {
             done(reply.ok().and_then(|r| r.pointer("/result/value").cloned()));
@@ -367,7 +377,7 @@ impl View {
     pub fn show_dev_tools(&self, inspect: Option<(i32, i32)>) {
         self.with_host(move |_, host| {
             let info = WindowInfo {
-                window_name: "Prism DevTools".into(),
+                window_name: "Caliburn DevTools".into(),
                 bounds: Rect { x: 0, y: 0, width: 1100, height: 760 },
                 ..Default::default()
             };

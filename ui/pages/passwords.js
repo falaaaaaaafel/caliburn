@@ -214,8 +214,8 @@ const main = h("main", {},
     h("div", { class: "order" }, order, count), list),
   detail);
 show(main);
-// Locked by Prism (sleep, another tab), or a login was saved on a website.
-addEventListener("prism-passwords", () => attempt(async () => { await load(); if (!gate.unlocked) conceal(); }));
+// Locked by Caliburn (sleep, another tab), or a login was saved on a website.
+addEventListener("caliburn-passwords", () => attempt(async () => { await load(); if (!gate.unlocked) conceal(); }));
 await attempt(load);
 open(null);
 search.focus();

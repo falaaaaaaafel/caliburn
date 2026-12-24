@@ -47,7 +47,7 @@ pub enum ThemeMode {
 pub struct General {
     pub search_engine_name: String,
     pub search_engine_url: String,
-    /// Reopen the last session's tabs when Prism starts.
+    /// Reopen the last session's tabs when Caliburn starts.
     pub restore_session_on_startup: bool,
     /// What opens instead when the session is not restored (`Restore` counts as the New Tab page).
     pub startup_mode: StartupMode,
@@ -140,7 +140,7 @@ pub struct Appearance {
     pub default_zoom: f64,
     pub compact_tabs: bool,
     pub newtab_theme: NewTabTheme,
-    /// Prism's own copy of the chosen image (`~/.local/share/prism/wallpaper.<ext>`).
+    /// Caliburn's own copy of the chosen image (`~/.local/share/caliburn/wallpaper.<ext>`).
     pub newtab_wallpaper_path: Option<String>,
     /// Opacity of the black overlay over the wallpaper, `0.0..=0.85`.
     pub newtab_wallpaper_dim: f32,
@@ -159,7 +159,10 @@ pub struct Appearance {
 }
 
 /// Default weather city and its length cap.
-pub const NEWTAB_WEATHER_CITY_DEFAULT: &str = "Denizli";
+/// The city the clock is set to: near enough, and nobody has to be asked where the user is.
+fn weather_city_default() -> String {
+    crate::system::time_zone().and_then(|zone| Some(zone.rsplit_once('/')?.1.replace('_', " "))).unwrap_or_else(|| "London".into())
+}
 pub const NEWTAB_WEATHER_CITY_MAX: usize = 80;
 
 impl Default for Appearance {
@@ -174,7 +177,7 @@ impl Default for Appearance {
             newtab_wallpaper_dim: NEWTAB_DIM_DEFAULT,
             newtab_shortcut_rows: 1,
             newtab_weather_enabled: false,
-            newtab_weather_city: NEWTAB_WEATHER_CITY_DEFAULT.into(),
+            newtab_weather_city: weather_city_default(),
             vertical_tabs: false,
             vertical_tabs_width: 260,
             system_title_bar: false,
@@ -188,8 +191,10 @@ pub struct Privacy {
     pub adblock_enabled: bool,
     /// Answer "reject" to cookie banners and hide the ones without that choice.
     pub reject_cookie_banners: bool,
-    /// Try https first; fall back to http when a site does not offer it.
+    /// Only https on public sites; ask before opening one without it.
     pub https_upgrade: bool,
+    /// Sites the user has not come to trust run without the just-in-time compiler and may ask for less.
+    pub strict_unknown_sites: bool,
     pub do_not_track: bool,
     pub block_third_party_cookies: bool,
     pub clear_on_exit: bool,
@@ -204,8 +209,9 @@ impl Default for Privacy {
             adblock_enabled: true,
             reject_cookie_banners: true,
             https_upgrade: true,
-            do_not_track: false,
-            block_third_party_cookies: false,
+            strict_unknown_sites: true,
+            do_not_track: true,
+            block_third_party_cookies: true,
             clear_on_exit: false,
             lists: Default::default(),
             custom_filters: String::new(),
@@ -234,7 +240,7 @@ impl Default for Tabs {
 pub struct Passwords {
     pub offer_to_save: bool,
     pub autofill: bool,
-    /// How long `prism://passwords` stays unlocked after the user proved who they are.
+    /// How long `caliburn://passwords` stays unlocked after the user proved who they are.
     pub reauth_timeout: Reauth,
 }
 
@@ -285,7 +291,7 @@ impl Default for Downloads {
 pub struct EngineConfig {
     pub hardware_acceleration: bool,
     pub custom_user_agent: Option<String>,
-    /// A `WidevineCdm` folder to use instead of the ones Prism finds itself.
+    /// A `WidevineCdm` folder to use instead of the ones Caliburn finds itself.
     pub widevine_path: String,
 }
 
@@ -302,7 +308,7 @@ pub struct Extensions {
     pub userscripts_enabled: bool,
     pub userstyles_enabled: bool,
     pub auto_update: bool,
-    /// Show "Load unpacked" in prism://extensions.
+    /// Show "Load unpacked" in caliburn://extensions.
     pub developer_mode: bool,
 }
 
@@ -393,7 +399,7 @@ impl Config {
         appearance.newtab_wallpaper_dim = clamp_dim(appearance.newtab_wallpaper_dim);
         appearance.newtab_shortcut_rows = appearance.newtab_shortcut_rows.clamp(1, 2);
         let city: String = appearance.newtab_weather_city.trim().chars().take(NEWTAB_WEATHER_CITY_MAX).collect();
-        appearance.newtab_weather_city = if city.is_empty() { NEWTAB_WEATHER_CITY_DEFAULT.into() } else { city };
+        appearance.newtab_weather_city = if city.is_empty() { weather_city_default() } else { city };
         appearance.newtab_wallpaper_path = appearance.newtab_wallpaper_path.take().filter(|p| !p.trim().is_empty());
         if appearance.newtab_theme == NewTabTheme::CustomImage && appearance.newtab_wallpaper_path.is_none() {
             appearance.newtab_theme = NewTabTheme::Default;
@@ -492,7 +498,7 @@ mod tests {
         assert_eq!(old.tabs.tab_sleep_timeout_minutes, 15);
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("prism.db");
+        let path = dir.path().join("caliburn.db");
         let config = Config::default().patched(&serde_json::json!({
             "tabs": { "tab_sleep_enabled": false, "tab_sleep_timeout_minutes": 120 }
         })).unwrap();
@@ -506,10 +512,10 @@ mod tests {
     #[test]
     fn patches_change_only_what_they_name() {
         let c = Config::default();
-        let p = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 5 }, "privacy": { "lists": { "turkish": false } } })).unwrap();
+        let p = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 5 }, "privacy": { "lists": { "indonesian": false } } })).unwrap();
         assert_eq!(p.tabs.tab_sleep_timeout_minutes, 5);
         assert!(p.tabs.tab_sleep_enabled);
-        assert_eq!(p.privacy.lists.get("turkish"), Some(&false));
+        assert_eq!(p.privacy.lists.get("indonesian"), Some(&false));
         assert!(c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": "soon" } })).is_none());
         let clamped = c.patched(&serde_json::json!({ "tabs": { "tab_sleep_timeout_minutes": 0 } })).unwrap();
         assert_eq!(clamped.tabs.tab_sleep_timeout_minutes, 1);

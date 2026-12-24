@@ -127,7 +127,7 @@ impl App {
             for url in candidates.iter().take(tab_icons::MAX_ATTEMPTS) {
                 let Ok(Ok(rgba)) = tokio::time::timeout(ATTEMPT, tab_icons::fetch(url, &host)).await else { continue };
                 if let Err(err) = services::db().put_favicon(&origin, url, &rgba) {
-                    eprintln!("prism: cannot store the icon of {origin}: {err}");
+                    eprintln!("caliburn: cannot store the icon of {origin}: {err}");
                 }
                 // The New Tab page and bookmarks read the same icon from the file cache.
                 if let Some(png) = tab_icons::encode_png(&rgba) {
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn unknown_origin_falls_back_to_the_globe() {
         assert_eq!(icon_plan("https://a.test/", "https://b.test/", false), IconPlan::Reset);
-        assert_eq!(icon_plan("prism://newtab/", "prism://settings/", false), IconPlan::Reset);
+        assert_eq!(icon_plan("caliburn://newtab/", "caliburn://settings/", false), IconPlan::Reset);
     }
 
     #[test]

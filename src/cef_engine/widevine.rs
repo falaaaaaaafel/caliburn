@@ -83,7 +83,7 @@ fn write_hint(cdm: &Cdm, user_data: &Path) -> anyhow::Result<()> {
 /// Point Chromium at a module, if there is one. Before `initialize`.
 pub fn register(custom: &str, user_data: &Path) {
     let cdm = find(custom, user_data).filter(|cdm| {
-        write_hint(cdm, user_data).inspect_err(|err| eprintln!("prism: cannot set up Widevine: {err:#}")).is_ok()
+        write_hint(cdm, user_data).inspect_err(|err| eprintln!("caliburn: cannot set up Widevine: {err:#}")).is_ok()
     });
     let _ = REGISTERED.set(cdm);
 }
