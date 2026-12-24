@@ -1,0 +1,107 @@
+[package]
+name = "prism"
+version = "0.1.10"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast, private, Material You web browser for Linux: a Slint interface over an offscreen-rendered Chromium (CEF), with profiles, a built-in content shield and Chrome extension support"
+license = "GPL-3.0-only"
+repository = "https://github.com/egehansimarikk/prism"
+homepage = "https://github.com/egehansimarikk/prism#readme"
+readme = "README.md"
+keywords = ["browser", "chromium", "cef", "slint", "wayland"]
+categories = ["gui", "web-programming"]
+build = "build.rs"
+
+[dependencies]
+# Chromium, rendered offscreen and composited by Slint. Pinned: the crate version names the CEF build.
+cef = { version = "=158.0.0", default-features = false }
+cef-dll-sys = { version = "=158.0.0", default-features = false }
+# UI chrome: winit (Wayland first, X11 as fallback) with the femtovg OpenGL renderer.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "unstable-winit-030",
+] }
+# Zero-copy frames: CEF's dmabufs are imported through an EGL context shared with Slint's.
+khronos-egl = { version = "6", features = ["dynamic"] }
+glow = "0.17"
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+dirs = "6"
+url = "2"
+anyhow = "1"
+base64 = "0.22"
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
+regex = "1"
+toml = "1"
+semver = "1"
+# Custom profile pictures: decode, square-crop, resize, re-encode.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+# Brave's filter engine: EasyList syntax, cosmetic rules, scriptlets.
+adblock = { version = "0.12", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+flate2 = "1"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+
+# Vault, backups and reading other browsers' credential stores.
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.5", features = ["zeroize"] }
+# `aes-gcm` does not turn this on for the key schedule, which begins with the key itself.
+aes = { version = "0.8", features = ["zeroize"] }
+cbc = { version = "0.1", features = ["alloc"] }
+des = "0.8"
+hmac = "0.12"
+pbkdf2 = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+# Already part of the ciphers above.
+zeroize = "1"
+rsa = { version = "0.9", features = ["sha2"] }
+secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
+
+# MPRIS.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+# Clipboard bridge between CEF (X11 selections) and Wayland.
+wl-clipboard-rs = "0.9"
+# The clipboard Slint uses on Wayland, patched below to also report dragged files.
+smithay-clipboard = "0.7.3"
+# Taking the focus with the token of a clicked notification; the versions Slint's winit uses.
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.13", features = ["xfixes"] }
+futures-util = { version = "0.3.34", default-features = false }
+zstd = { version = "0.13", default-features = false }
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+# The mock HTTP server of the download tests.
+tokio = { version = "1", features = ["net", "io-util"] }
+
+# winit has no drag and drop on Wayland, and KWin only tells the clipboard's data
+# device about drags. See vendor/smithay-clipboard/PRISM.md.
+[patch.crates-io]
+smithay-clipboard = { path = "vendor/smithay-clipboard" }
+
+[build-dependencies]
+slint-build = "1.19"
+
+# Dependencies are slow at opt-level 0; Prism's own code stays debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
