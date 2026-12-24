@@ -14,6 +14,38 @@ pub mod weather;
 
 use std::path::Path;
 
+/// Is the computer running on its battery?
+pub fn on_battery() -> bool {
+    on_battery_in(Path::new("/sys/class/power_supply"))
+}
+
+fn on_battery_in(supplies: &Path) -> bool {
+    let Ok(supplies) = std::fs::read_dir(supplies) else { return false };
+    supplies.flatten().any(|supply| {
+        let read = |name: &str| std::fs::read_to_string(supply.path().join(name)).unwrap_or_default();
+        // A mouse has a battery too, with the scope "Device".
+        read("type").trim() == "Battery" && read("scope").trim() != "Device" && read("status").trim() == "Discharging"
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_computers_own_battery_counts() {
+    let dir = std::env::temp_dir().join(format!("caliburn-power-{}", std::process::id()));
+    let supply = |name: &str, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        files.iter().for_each(|(file, text)| std::fs::write(dir.join(name).join(file), text).unwrap());
+    };
+    assert!(!on_battery_in(&dir), "a computer without a battery");
+    supply("mouse", &[("type", "Battery\n"), ("scope", "Device\n"), ("status", "Discharging\n")]);
+    supply("AC", &[("type", "Mains\n"), ("online", "1\n")]);
+    supply("BAT0", &[("type", "Battery\n"), ("status", "Charging\n")]);
+    assert!(!on_battery_in(&dir));
+    supply("BAT0", &[("status", "Discharging\n")]);
+    assert!(on_battery_in(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The time zone's name, like `Asia/Jakarta`.
 pub fn time_zone() -> Option<String> {
     let zone = std::env::var("TZ").ok().map(|zone| zone.trim_start_matches(':').to_string()).filter(|zone| zone.contains('/'));

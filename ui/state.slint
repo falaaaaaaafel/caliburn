@@ -41,6 +41,8 @@ export struct Pane {
     can-back: bool,
     can-forward: bool,
     crashed: bool,
+    // Ends above the address bar, because it has something of its own at the bottom.
+    docked: bool,
     cursor: MouseCursor,
 }
 
@@ -122,6 +124,8 @@ export global Shell {
     // ---------------- Window ----------------
     // Caliburn draws the window's buttons and the window system's frame is off.
     in property <bool> csd;
+    // Of the page in front.
+    in property <string> title;
     // Follows the window; `app.slint` keeps it.
     in-out property <bool> maximized;
 
@@ -134,6 +138,10 @@ export global Shell {
 
     // ---------------- Address bar ----------------
     in-out property <string> url;
+    // The site's name, or the title of one of Caliburn's pages; empty on a new tab.
+    in property <string> place;
+    // The page is being read: the bar makes itself small.
+    in-out property <bool> small;
     in property <bool> secure;
     in property <bool> insecure;
     in property <bool> web;

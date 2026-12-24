@@ -454,7 +454,7 @@ component SideTab inherits Rectangle {
         background: Theme.primary;
         opacity: root.tab.active ? 1 : 0;
         animate opacity { duration: TabDrag.quiet ? 0ms : Motion.medium; easing: ease-out; }
-        animate height { duration: TabDrag.quiet ? 0ms : Motion.spring; easing: Motion.springy; }
+        animate height { duration: TabDrag.quiet ? 0ms : Motion.pop; easing: Motion.springy; }
     }
     if root.tab.grouped: Rectangle { x: 2px; y: 8px; width: 3px; height: parent.height - 16px; border-radius: 1.5px; background: root.tab.group-color; }
     HorizontalLayout {

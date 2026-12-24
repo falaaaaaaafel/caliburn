@@ -185,6 +185,13 @@ pub enum Frame {
 }
 
 impl Frame {
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Frame::Texture { width, height, .. } => (*width, *height),
+            Frame::Pixels(buffer) => (buffer.width(), buffer.height()),
+        }
+    }
+
     pub fn image(&self) -> slint::Image {
         match self {
             // SAFETY: the texture belongs to a context sharing with Slint's and

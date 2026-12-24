@@ -108,12 +108,55 @@ pub fn display(url: &str) -> String {
     }
 }
 
+/// What the address bar says while nobody types: the site, or the name of one of Caliburn's pages.
+/// Empty on a new tab.
+pub fn place(url: &str, title: &str) -> String {
+    let url = display(url);
+    if url.is_empty() {
+        return url;
+    }
+    if url.starts_with("caliburn://") {
+        return if title.is_empty() { url } else { title.to_string() };
+    }
+    let Ok(parsed) = url::Url::parse(&url) else { return url };
+    let Some(host) = parsed.host_str().filter(|host| !host.is_empty()) else {
+        // A file, or something without a site: all of it, from its end.
+        return ending(&url);
+    };
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    ending(&parsed.port().map_or_else(|| host.to_string(), |port| format!("{host}:{port}")))
+}
+
+/// The end of a long name. Who a site belongs to stands last in its name, and
+/// `bank.example.long-enough-to-hide-the-rest.evil.test` must not pass for `bank.example`.
+fn ending(name: &str) -> String {
+    const LONGEST: usize = 42;
+    match name.char_indices().rev().nth(LONGEST - 1) {
+        Some((at, _)) if at > 0 => format!("…{}", &name[at..]),
+        _ => name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn go(input: &str) -> String {
         resolve(input, "https://s.test/?q=%s").unwrap_or_default()
+    }
+
+    #[test]
+    fn the_bar_names_who_the_site_belongs_to() {
+        assert_eq!(place("https://www.example.test/a?b=https://bank.test", "Bank"), "example.test");
+        assert_eq!(place("http://localhost:8080/", ""), "localhost:8080");
+        assert_eq!(place("https://user:bank.test@evil.test/", ""), "evil.test");
+        assert_eq!(place("caliburn://newtab/", "New tab"), "");
+        assert_eq!(place("caliburn://settings/", "Settings"), "Settings");
+        assert_eq!(place("about:blank", "Bank"), "about:blank");
+        let long = format!("https://bank.test.{}.evil.test/", "a".repeat(50));
+        let shown = place(&long, "");
+        assert!(shown.starts_with('…') && shown.ends_with(".evil.test") && !shown.contains("bank"), "{shown}");
+        assert_eq!(shown.chars().count(), 43);
     }
 
     #[test]

@@ -20,6 +20,13 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - **The home network is off limits.** What a page can make Caliburn download (icons, cover art) cannot come from your router, your printer or this computer.
 - **Every built-in page has its own key**, good for its own work only. A hole in the reader does not lead to your passwords.
 
+**Liquid Glass**
+
+- The address bar is a drop of glass at the bottom that floats over the live page: it blurs and bends what is behind it, shrinks while you read, and turns bright or dark with the page.
+- Menus and panels grow out of the bar's buttons, and every move can be interrupted half way.
+- It costs nothing while nothing moves. On battery or without a graphics card the glass gets simpler by itself; both the glass and the animations can be turned off.
+- Where a page needs its lower edge, such as the text field of a chat, the page ends above the bar.
+
 **Everyday use**
 
 - Ad, tracker and cookie-banner blocking with Brave's filter engine
@@ -31,7 +38,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 ## Planned
 
-A Liquid Glass interface with a floating address pill, spaces with separate logins, a home screen with widgets, encrypted DNS, phishing protection that works on your computer alone, a bank mode, and Tor spaces.
+Tab cards that open into the page, spaces with separate logins, a home screen with widgets, encrypted DNS, phishing protection that works on your computer alone, a bank mode, and Tor spaces.
 
 ## Build
 

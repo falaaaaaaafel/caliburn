@@ -74,7 +74,10 @@ impl App {
     pub(super) fn draw(&self, view: &View, surface: usize) {
         let scale = self.ui.window().scale_factor();
         let mut out = Frame::default();
-        if let Some(frame) = view.surface.frame() {
+        let newest = view.surface.frame();
+        let painted = crate::cef_engine::view::lock(&view.painted).take();
+        self.glass_page(surface, newest.clone(), painted);
+        if let Some(frame) = newest {
             out.page = frame.image();
             let size = out.page.size();
             (out.width, out.height) = (size.width as f32 / scale, size.height as f32 / scale);
@@ -133,6 +136,7 @@ impl App {
         }
         for surface in panes.len()..2 {
             self.frames.set_row_data(surface, Frame::default());
+            self.glass_page(surface, None, None);
         }
         let hidden: Vec<ViewId> = self.shown.borrow().iter().filter(|v| !visible.contains(v)).copied().collect();
         for view in self.views().iter().filter(|v| hidden.contains(&v.id)) {
@@ -269,6 +273,7 @@ impl App {
         };
         if changed {
             self.close_find();
+            self.whole_bar();
             if self.shell().get_popover() != Popover::None {
                 self.close_popover();
             }
@@ -505,6 +510,7 @@ impl App {
     pub(super) fn start_sleep_timer(&self) {
         later(Duration::from_secs(30), |app| {
             app.let_tabs_sleep();
+            app.choose_glass(app.services.config().appearance.glass);
             app.start_sleep_timer();
         });
     }

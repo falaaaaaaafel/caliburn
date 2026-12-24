@@ -325,11 +325,14 @@ impl App {
 
     /// Where the active page starts, in window coordinates.
     pub(super) fn page_origin(&self) -> (f32, f32) {
+        self.pane_origin(self.shell().get_focused_pane().max(0) as usize)
+    }
+
+    pub(super) fn pane_origin(&self, pane: usize) -> (f32, f32) {
         let (mut x, mut y) = (self.ui.get_page_x(), self.ui.get_page_y());
-        let shell = self.shell();
-        if self.strip.borrow().panes().len() > 1 && !shell.get_fullscreen() {
+        if self.strip.borrow().panes().len() > 1 && !self.shell().get_fullscreen() {
             y += 36.0;
-            if shell.get_focused_pane() == 1 {
+            if pane == 1 {
                 x += self.sizes.get()[0].0 + 8.0;
             }
         }
@@ -341,6 +344,9 @@ impl App {
         let (px, py) = (x.round() as i32, y.round() as i32);
         self.input.borrow_mut().pointer = (x, y);
         if kind == PointerEventKind::Move {
+            if surface < 2 {
+                self.pointer_near_bar(self.pane_origin(surface).1 + y);
+            }
             input::mouse_move(&view, px, py, self.flags(), false);
             return;
         }

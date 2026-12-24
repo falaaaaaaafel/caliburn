@@ -4,7 +4,9 @@ import { Palette } from "std-widgets.slint";
 import { Theme, Icons, Motion } from "theme.slint";
 import { Shell, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit } from "state.slint";
 import { TabStrip, TabSidebar, TabDrag } from "tabs.slint";
-import { Toolbar, BookmarksBar, FindBar } from "toolbar.slint";
+import { TitleStrip, BookmarksBar, FindBar } from "toolbar.slint";
+import { Bar } from "bar.slint";
+import { Glass, GlassShape } from "glass.slint";
 import { PageArea } from "page.slint";
 import { AppHeader } from "appheader.slint";
 import { WindowChrome } from "windowcontrols.slint";
@@ -12,7 +14,7 @@ import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 import { SandboxRefused } from "refused.slint";
 
-export { SandboxRefused, Theme, Icons, Shell, TabDrag, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit }
+export { SandboxRefused, Glass, GlassShape, Theme, Icons, Shell, TabDrag, Popover, TabRow, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Caliburn";
@@ -32,14 +34,21 @@ export component AppWindow inherits Window {
     changed maximized => { Shell.maximized = self.maximized; }
 
     out property <bool> page-focused: page-keys.has-focus;
-    out property <bool> omnibox-focused: toolbar.omnibox-focused;
+    out property <bool> omnibox-focused: address-bar.typing;
     out property <length> page-x: pages.absolute-position.x;
     out property <length> page-y: pages.absolute-position.y;
-    out property <length> bar-bottom: bar-clip.height;
+    // The edge towards the page of the bar with the address.
+    out property <length> bar-edge: Shell.app-mode ? bar-clip.height : address-bar.rest-top;
+    out property <length> dock: address-bar.dock;
+    // The shapes that are made of glass.
+    out property <GlassShape> glass-nav: address-bar.nav;
+    out property <GlassShape> glass-address: address-bar.middle;
+    out property <GlassShape> glass-tools: address-bar.tools;
+    out property <GlassShape> glass-sheet: popovers.sheet;
 
     public function focus-page() { page-keys.focus(); }
-    public function focus-omnibox() { toolbar.focus-omnibox(); }
-    public function blur-omnibox() { toolbar.blur-omnibox(); }
+    public function focus-omnibox() { address-bar.focus-address(); }
+    public function blur-omnibox() { address-bar.blur-address(); }
     public function focus-find() { find.focus-input(); }
 
     // Keep the standard widgets in step with the theme.
@@ -76,6 +85,7 @@ export component AppWindow inherits Window {
         y: root.page-top;
         width: parent.width - self.x;
         height: parent.height - self.y;
+        dock: address-bar.dock;
     }
     // The chrome is over the page, not beside it, for as long as it is on the way out.
     bar-clip := Rectangle {
@@ -93,8 +103,8 @@ export component AppWindow inherits Window {
             height: self.preferred-height;
             if !Shell.vertical && !Shell.app-mode: TabStrip { }
             if Shell.app-mode: AppHeader { }
-            toolbar := Toolbar { visible: !Shell.app-mode; height: Shell.app-mode ? 0px : self.natural-height; }
-            // Grows out from under the toolbar; the page follows it down.
+            if Shell.vertical && !Shell.app-mode && WindowChrome.shown: TitleStrip { }
+            // Grows out from under the tabs; the page follows it down.
             BookmarksBar {
                 private property <bool> wanted: Shell.bookmarks-bar && Shell.bookmarks.length > 0 && !Shell.app-mode;
                 private property <float> t: wanted ? 1 : 0;
@@ -117,7 +127,7 @@ export component AppWindow inherits Window {
     }
     private property <float> find-t: Shell.find-open ? 1 : 0;
     animate find-t { duration: Shell.find-open ? Motion.medium : Motion.exit; easing: Shell.find-open ? Motion.decelerate : Motion.leaving; }
-    // Slides down out of the toolbar, widening as it comes.
+    // Slides down out of the bars, widening as it comes.
     find := FindBar {
         visible: root.find-t > 0 || Shell.find-open;
         opacity: root.find-t;
@@ -125,14 +135,37 @@ export component AppWindow inherits Window {
         x: parent.width - self.width - 24px;
         y: bar-clip.height + 8px + (root.find-t - 1) * 12px;
     }
-    Notices { width: parent.width; height: parent.height; top-right: bar-clip.height; }
-    Popovers {
+    Image {
+        visible: Glass.on && (address-bar.middle.width > 0px || popovers.sheet.width > 0px);
+        x: Glass.picture-x;
+        y: Glass.picture-y;
+        width: Glass.picture-width;
+        height: Glass.picture-height;
+        source: Glass.picture;
+        image-fit: fill;
+    }
+    address-bar := Bar {
         width: parent.width;
         height: parent.height;
-        bar: bar-clip.height;
-        omnibox-x: Shell.app-mode ? 180px : toolbar.omnibox-x;
-        omnibox-width: toolbar.omnibox-width;
-        right-inset: (Shell.vertical || Shell.app-mode) && WindowChrome.shown ? WindowChrome.width - 8px : 0px;
+        page-left: root.page-left;
+        presence: Shell.app-mode ? 0 : root.chrome-t;
+    }
+    Notices {
+        width: parent.width;
+        height: parent.height;
+        top-right: bar-clip.height;
+        page-left: root.page-left;
+        crowded: popovers.sheet.width > 0;
+        bar-left: Shell.app-mode || Shell.fullscreen ? self.width : address-bar.rest-left;
+        bar-top: Shell.app-mode || Shell.fullscreen ? self.height : address-bar.rest-top;
+    }
+    popovers := Popovers {
+        width: parent.width;
+        height: parent.height;
+        down: Shell.app-mode;
+        bar-left: Shell.app-mode ? 8px : address-bar.rest-left;
+        bar-right: Shell.app-mode ? self.width - 10px : address-bar.rest-left + address-bar.span;
+        bar-edge: root.bar-edge;
     }
     if Shell.bookmark-edit.visible: BookmarkDialog { width: root.width; height: root.height; }
     if Shell.hid-picker.visible: WebHidPickerDialog { width: root.width; height: root.height; }

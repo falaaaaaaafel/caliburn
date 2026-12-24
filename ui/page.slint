@@ -82,13 +82,25 @@ component PaneBar inherits Rectangle {
 component PaneView inherits Rectangle {
     in property <int> index;
     in property <Pane> pane;
+    in property <length> dock;
     private property <bool> split: Shell.panes.length > 1;
     background: Theme.surface;
     VerticalLayout {
         if root.split && !Shell.fullscreen: PaneBar { index: root.index; pane: root.pane; }
         Rectangle {
             vertical-stretch: 1;
-            WebSurface { width: parent.width; height: parent.height; surface: root.index; cursor: root.pane.cursor; }
+            surface := WebSurface { x: 0px; y: 0px; width: parent.width; height: parent.height - (root.pane.docked && !Shell.fullscreen ? root.dock : 0px); surface: root.index; cursor: root.pane.cursor; }
+            // The page's last row goes on under the address bar.
+            if surface.height < parent.height && Shell.frames[root.index].page.height > 1: Image {
+                x: 0px;
+                y: surface.height;
+                width: Shell.frames[root.index].width;
+                height: parent.height - surface.height;
+                source: Shell.frames[root.index].page;
+                source-clip-y: self.source.height - 1;
+                source-clip-height: 1;
+                image-fit: fill;
+            }
             if root.pane.crashed: Rectangle {
                 background: Theme.surface;
                 VerticalLayout {
@@ -106,6 +118,8 @@ component PaneView inherits Rectangle {
 }
 
 export component PageArea inherits Rectangle {
+    // What a docked page leaves free at the bottom.
+    in property <length> dock;
     private property <bool> split: Shell.panes.length > 1 && !Shell.fullscreen;
     private property <length> first: split ? (self.width - 8px) * Shell.split-ratio : self.width;
     background: Theme.surface-container;
@@ -116,6 +130,7 @@ export component PageArea inherits Rectangle {
         height: root.height;
         index: i;
         pane: pane;
+        dock: root.dock;
     }
     if root.split: Rectangle {
         x: root.first;

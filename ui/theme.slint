@@ -5,6 +5,8 @@
 
 export global Theme {
     in-out property <bool> dark: true;
+    // Nothing glides or grows: it is simply there.
+    in property <bool> still;
 
     // ---- Tonal surfaces (elevation via tone, not shadow) ----
     // Neutral roles are tinted with the seed colour: one tonal set per mode,
@@ -103,21 +105,28 @@ export global Theme {
 // Motion tokens: long enough to be read, front-loaded so nothing feels late.
 export global Motion {
     // Hover and press feedback (ease-out).
-    out property <duration> fast: 160ms;
+    private property <bool> still: Theme.still;
+    out property <duration> fast: still ? 0ms : 160ms;
     // Menus, popovers, panels and the find bar entering; M3 emphasized.
-    out property <duration> medium: 260ms;
+    out property <duration> medium: still ? 0ms : 260ms;
     out property <easing> decelerate: cubic-bezier(0.2, 0.0, 0.0, 1.0);
     // Tabs opening and modals.
-    out property <duration> slow: 320ms;
+    out property <duration> slow: still ? 0ms : 320ms;
     // Icon pops and active pills; overshoots a little.
-    out property <duration> spring: 320ms;
+    out property <duration> turn: still ? 0ms : 420ms;
+    out property <duration> pop: still ? 0ms : 320ms;
     out property <easing> springy: cubic-bezier(0.34, 1.45, 0.64, 1.0);
     // Leaving is quicker than arriving. It eases in and out: the decelerate
     // curve would drop most of the way at once and look like a cut.
-    out property <duration> exit: 180ms;
+    out property <duration> exit: still ? 0ms : 180ms;
     out property <easing> leaving: ease-in-out;
+    // Glass that changes its shape: with a little bounce where it follows a gesture, without where
+    // it follows a click.
+    out property <duration> glide: still ? 0ms : 340ms;
+    out property <easing> drop: spring(0.2);
+    out property <easing> settle: spring(0.05);
     // The bars sliding away for fullscreen and back.
-    out property <duration> chrome: 200ms;
+    out property <duration> chrome: still ? 0ms : 200ms;
 }
 
 // Keeps an `if` element alive while it animates out. Bind the element's
@@ -223,6 +232,11 @@ export component IconButton inherits Rectangle {
     in property <length> size: 40px;
     in property <length> icon-size: 20px;
     in property <string> tooltip;
+    in property <color> tint: Theme.on-surface-variant;
+    // Laid over the button under the pointer.
+    in property <color> layer: Theme.on-surface;
+    in property <color> selected-fill: Theme.secondary-container;
+    in property <color> selected-tint: Theme.on-secondary-container;
     // For the owner to animate the glyph alone.
     in property <angle> icon-rotation: 0deg;
     in property <float> icon-scale: 1;
@@ -244,12 +258,12 @@ export component IconButton inherits Rectangle {
         border-radius: self.height / 2;
         transform-scale: ta.pressed && root.enabled ? 0.92 : 1;
         animate transform-scale { duration: Motion.fast; easing: ease-out; }
-        background: root.selected ? Theme.secondary-container : Theme.secondary-container.with-alpha(0);
+        background: root.selected ? root.selected-fill : root.selected-fill.with-alpha(0);
         animate background { duration: Motion.fast; easing: ease-out; }
 
         Rectangle {
             border-radius: parent.border-radius;
-            background: Theme.on-surface.with-alpha(!root.enabled ? 0
+            background: root.layer.with-alpha(!root.enabled ? 0
                 : ta.pressed ? Theme.press-opacity
                 : ta.has-hover ? Theme.hover-opacity : 0);
             animate background { duration: Motion.fast; easing: ease-out; }
@@ -264,8 +278,7 @@ export component IconButton inherits Rectangle {
             Icon {
                 icon: root.icon;
                 size: root.icon-size;
-                tint: !root.enabled ? Theme.on-surface.with-alpha(0.38)
-                    : root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+                tint: !root.enabled ? root.layer.with-alpha(0.38) : root.selected ? root.selected-tint : root.tint;
             }
         }
 
@@ -512,7 +525,7 @@ export component Switch inherits Rectangle {
         x: root.checked ? parent.width - self.width - 4px : 8px;
         y: (parent.height - self.height) / 2;
         background: root.checked ? Theme.on-primary : Theme.outline;
-        animate x, width { duration: Motion.spring; easing: Motion.springy; }
+        animate x, width { duration: Motion.pop; easing: Motion.springy; }
     }
     TouchArea {
         enabled: root.enabled;
@@ -670,12 +683,14 @@ export component SegmentedButton inherits Rectangle {
 export component Popover inherits Rectangle {
     // On its way out: still drawn, no longer usable.
     in property <bool> leaving;
-    border-radius: Theme.shape-lg;
-    background: Theme.surface-container;
-    drop-shadow-blur: 18px;
-    drop-shadow-color: #00000066;
+    // Lies on something that has the shape and the colour already.
+    in property <bool> bare;
+    border-radius: bare ? 0px : Theme.shape-lg;
+    background: bare ? transparent : Theme.surface-container;
+    drop-shadow-blur: bare ? 0px : 18px;
+    drop-shadow-color: bare ? transparent : #00000066;
     drop-shadow-offset-y: 4px;
-    clip: true;
+    clip: !bare;
     // Swallow clicks so the dismiss layer underneath does not close us.
     TouchArea { }
     @children
@@ -690,9 +705,11 @@ export component Divider inherits Rectangle {
 // Reload / stop. The glyph makes one turn whenever a load starts, by click or by key.
 export component ReloadButton inherits IconButton {
     in property <bool> loading;
-    private property <angle> turns: 0deg;
-    animate turns { duration: 420ms; easing: Motion.decelerate; }
-    changed loading => { if (self.loading) { self.turns += 360deg; } }
+    private property <int> loads;
+    // Counted, not added to: while it still turns, its angle is something in between.
+    private property <angle> turns: loads * 360deg;
+    animate turns { duration: Motion.turn; easing: Motion.decelerate; }
+    changed loading => { if (self.loading) { self.loads += 1; } }
     icon: loading ? Icons.close : Icons.reload;
     icon-rotation: turns;
 }

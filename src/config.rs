@@ -42,6 +42,19 @@ pub enum ThemeMode {
     Light,
 }
 
+/// What the address bar and its panels are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassMode {
+    /// As much as the graphics card manages, less on battery.
+    #[default]
+    Auto,
+    Full,
+    Simple,
+    /// Plain surfaces.
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
@@ -156,6 +169,9 @@ pub struct Appearance {
     /// Leave the title bar to the window system instead of drawing the window's
     /// minimise, maximise and close buttons in the tab bar.
     pub system_title_bar: bool,
+    pub glass: GlassMode,
+    /// Things glide, grow and flow into each other instead of just being there.
+    pub animations: bool,
 }
 
 /// Default weather city and its length cap.
@@ -181,6 +197,8 @@ impl Default for Appearance {
             vertical_tabs: false,
             vertical_tabs_width: 260,
             system_title_bar: false,
+            glass: GlassMode::Auto,
+            animations: true,
         }
     }
 }

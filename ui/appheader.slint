@@ -2,6 +2,7 @@
 import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Popover } from "state.slint";
 import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
+import { Glass } from "glass.slint";
 
 export component AppHeader inherits Rectangle {
     height: 48px;
@@ -32,7 +33,7 @@ export component AppHeader inherits Rectangle {
             animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Site information and permissions";
-            accessible-action-default => { Shell.command("site-info"); }
+            accessible-action-default => { Glass.site-side = 0; Shell.command("site-info"); }
             HorizontalLayout {
                 padding-left: 10px;
                 padding-right: 12px;
@@ -40,10 +41,10 @@ export component AppHeader inherits Rectangle {
                 Icon { y: (parent.height - self.height) / 2; size: 14px; icon: Shell.secure ? Icons.lock : Icons.warning; tint: Shell.secure ? Theme.success : Theme.error; }
                 Text { text: Shell.app-origin; max-width: 260px; overflow: elide; vertical-alignment: center; font-size: Theme.label-md; color: Theme.on-surface-variant; }
             }
-            origin-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+            origin-ta := TouchArea { mouse-cursor: pointer; clicked => { Glass.site-side = 0; Shell.command("site-info"); } }
         }
         Rectangle { horizontal-stretch: 1; min-width: 0px; }
-        if Shell.hid-active != "": IconButton { y: root.top; size: 36px; icon: Icons.usb; selected: true; tooltip: "Connected: " + Shell.hid-active; clicked => { Shell.command("site-info"); } }
+        if Shell.hid-active != "": IconButton { y: root.top; size: 36px; icon: Icons.usb; selected: true; tooltip: "Connected: " + Shell.hid-active; clicked => { Glass.site-side = 1; Shell.command("site-info"); } }
         if Shell.media.length > 0: IconButton { y: root.top; size: 36px; icon: Icons.music; tooltip: "Media"; selected: Shell.popover == Popover.media; clicked => { Shell.command("media"); } }
         if Shell.downloads-active > 0: IconButton { y: root.top; size: 36px; icon: Icons.download; tooltip: "Downloads"; selected: Shell.popover == Popover.downloads; clicked => { Shell.command("downloads"); } }
         Rectangle {
@@ -55,13 +56,13 @@ export component AppHeader inherits Rectangle {
             animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: "Blocking: " + Shell.blocked + " on this page";
-            accessible-action-default => { Shell.command("site-info"); }
+            accessible-action-default => { Glass.site-side = 1; Shell.command("site-info"); }
             Icon { x: 9px; size: 18px; icon: Icons.shield; tint: Shell.shield ? Theme.primary : Theme.on-surface.with-alpha(0.38); }
             count := Text { x: 31px; height: parent.height; visible: Shell.blocked > 0; text: Shell.blocked; vertical-alignment: center; font-size: Theme.label-md; font-weight: 600; color: Theme.on-surface-variant; }
-            shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("site-info"); } }
+            shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Glass.site-side = 1; Shell.command("site-info"); } }
         }
         IconButton { y: root.top; size: 36px; icon: Icons.open-external; tooltip: "Open in Caliburn"; clicked => { Shell.command("open-in-browser"); } }
-        IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; icon-rotation: self.selected ? 90deg : 0deg; animate icon-rotation { duration: Motion.spring; easing: Motion.springy; } clicked => { Shell.command("menu"); } }
+        IconButton { y: root.top; size: 36px; icon: Icons.more; tooltip: "Menu"; selected: Shell.popover == Popover.menu; icon-rotation: self.selected ? 90deg : 0deg; animate icon-rotation { duration: Motion.pop; easing: Motion.springy; } clicked => { Shell.command("menu"); } }
         Rectangle { width: WindowChrome.shown ? WindowChrome.width - 8px : 0px; }
     }
     WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }

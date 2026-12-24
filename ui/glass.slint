@@ -1,0 +1,54 @@
+// What the glass bar and the sheets over it share. The glass itself is drawn in src/app/glass.
+
+import { Theme } from "theme.slint";
+
+// A rounded rectangle of glass in the window. Without a width it is not there.
+export struct GlassShape { x: length, y: length, width: length, height: length, radius: length }
+
+export global Glass {
+    // The end of the bar where the site panel was asked for: 0 left, 1 right.
+    in-out property <float> site-side;
+    // Off: the shapes are plain surfaces.
+    in property <bool> on: true;
+    // The picture of all shapes together, and its place in the window.
+    in property <image> picture;
+    in property <length> picture-x;
+    in property <length> picture-y;
+    in property <length> picture-width;
+    in property <length> picture-height;
+    // What is behind the bar is dark, so the glass is dark and what is written on it bright.
+    in property <bool> dark-behind: true;
+    // From 0, bright glass, to 1, dark glass. The bar moves it.
+    in-out property <float> dark: 1;
+    // The colours of what is written on the bar.
+    out property <color> ink: Colors.white.mix(#101014, root.dark);
+    out property <color> ink-soft: root.ink.with-alpha(0.72);
+    out property <color> layer: root.ink.with-alpha(0.14);
+
+    // Where the open sheet is going to be, and the button it grows from. Kept by `Rising`.
+    in-out property <length> goal-x;
+    in-out property <length> goal-y;
+    in-out property <length> goal-width;
+    in-out property <length> goal-height;
+    in-out property <length> seed-x;
+    in-out property <length> seed-width;
+
+    public pure function mix(from: length, to: length, t: float) -> length { return from + (to - from) * t; }
+}
+
+// The same shape without glass.
+export component Plate inherits Rectangle {
+    in property <GlassShape> shape;
+    visible: !Glass.on && shape.width > 0px;
+    x: shape.x;
+    y: shape.y;
+    width: shape.width;
+    height: shape.height;
+    border-radius: min(shape.radius, shape.height / 2);
+    background: Theme.surface-container-high;
+    border-width: 1px;
+    border-color: Theme.outline-variant;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000050;
+    drop-shadow-offset-y: 4px;
+}

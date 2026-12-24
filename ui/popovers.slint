@@ -5,11 +5,12 @@ import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
 import { NowPlaying } from "media.slint";
 import { WebSurface } from "page.slint";
+import { Glass, GlassShape, Plate } from "glass.slint";
 
 component Row inherits Rectangle {
     in property <MenuRow> entry;
     callback chosen();
-    height: entry.separator ? 9px : 38px;
+    height: entry.separator ? 9px : 34px;
     background: Theme.on-surface.with-alpha(ta.has-hover && entry.enabled ? Theme.hover-opacity : 0);
     animate background { duration: Motion.fast; easing: ease-out; }
     private property <length> nudge: ta.has-hover && entry.enabled ? 2px : 0px;
@@ -430,34 +431,128 @@ component PrintPanel inherits Sheet {
 }
 
 component Suggestions inherits Sheet {
-    VerticalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
-        for row[i] in Shell.suggestions: Rectangle {
-            height: 42px;
-            background: i == Shell.suggestion ? Theme.secondary-container : Theme.on-surface.with-alpha(ta.has-hover ? 0.08 : 0);
-            animate background { duration: Motion.fast; easing: ease-out; }
-            HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 16px;
-                spacing: 14px;
-                Icon { y: 12px; size: 18px; icon: row.kind == "search" ? Icons.search : row.kind == "bookmark" ? Icons.star : row.kind == "tab" ? Icons.copy : row.kind == "history" ? Icons.history : Icons.globe; }
-                Text { text: row.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; color: Theme.on-surface; }
-                Text { text: row.kind == "tab" ? "Switch to this tab" : row.url; max-width: 320px; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.primary; }
-            }
-            ta := TouchArea { mouse-cursor: pointer; pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.choose-suggestion(i); } } }
+    private property <length> row-height: 42px;
+    height: Shell.suggestions.length * row-height + 12px;
+    for row[i] in Shell.suggestions: Rectangle {
+        // The best match is the lowest one, next to where it is typed.
+        y: 6px + (Shell.suggestions.length - 1 - i) * root.row-height;
+        x: 6px;
+        width: parent.width - 12px;
+        height: root.row-height;
+        border-radius: 14px;
+        background: i == Shell.suggestion ? Theme.on-surface.with-alpha(0.14) : Theme.on-surface.with-alpha(ta.has-hover ? 0.07 : 0);
+        animate background { duration: Motion.fast; easing: ease-out; }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 14px;
+            Icon { y: 12px; size: 18px; icon: row.kind == "search" ? Icons.search : row.kind == "bookmark" ? Icons.star : row.kind == "tab" ? Icons.copy : row.kind == "history" ? Icons.history : Icons.globe; }
+            Text { text: row.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; color: Theme.on-surface; }
+            Text { text: row.kind == "tab" ? "Switch to this tab" : row.url; max-width: 320px; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-md; color: Theme.primary; }
         }
+        ta := TouchArea { mouse-cursor: pointer; pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.choose-suggestion(i); } } }
     }
 }
 
-// All popovers, above the page. `bar` is where the toolbar ends.
+// A sheet of the glass bar. It grows out of the button that opened it: the glass takes its shape
+// (`sheet` in `Popovers`), and the contents wait at their place until it is there.
+component Rising inherits Rectangle {
+    in property <bool> open;
+    // How visible the contents are.
+    in property <float> t;
+    in property <GlassShape> sheet;
+    // From the left end of the bar, 0, to the right one, 1.
+    in property <float> side: 1;
+    // Grows from all of its width instead of from a button.
+    in property <bool> whole;
+    in property <length> contents-width;
+    in property <length> contents-height;
+    // The bar: its two ends, and the edge the sheet opens from.
+    in property <length> left;
+    in property <length> right;
+    in property <length> edge;
+    // Opens downwards, from a header.
+    in property <bool> down;
+    in property <length> room;
+
+    private property <length> goal-width: min(self.contents-width, root.right - root.left);
+    private property <length> goal-height: min(self.contents-height, self.room);
+    private property <length> goal-x: root.left + root.side * (root.right - root.left - self.goal-width);
+    private property <length> goal-y: root.down ? root.edge : root.edge - self.goal-height;
+    function tell() {
+        if (root.open) {
+            Glass.goal-x = root.goal-x;
+            Glass.goal-y = root.goal-y;
+            Glass.goal-width = root.goal-width;
+            Glass.goal-height = root.goal-height;
+            Glass.seed-width = root.whole ? root.goal-width - 48px : 24px;
+            Glass.seed-x = root.whole ? root.goal-x + 24px : root.left + 12px + root.side * (root.right - root.left - 48px);
+        }
+    }
+    init => { root.tell(); }
+    changed open => { root.tell(); }
+    changed goal-x => { root.tell(); }
+    changed goal-y => { root.tell(); }
+    changed goal-width => { root.tell(); }
+    changed goal-height => { root.tell(); }
+
+    x: root.sheet.x;
+    y: root.sheet.y;
+    width: root.sheet.width;
+    height: root.sheet.height;
+    border-radius: root.sheet.radius;
+    clip: true;
+    // Swallow clicks so the dismiss layer underneath does not close us.
+    TouchArea { }
+    Flickable {
+        x: root.goal-x - root.x;
+        y: root.goal-y - root.y;
+        width: root.goal-width;
+        height: root.goal-height;
+        content-width: root.goal-width;
+        content-height: root.contents-height;
+        interactive: root.contents-height > root.goal-height;
+        opacity: root.t * root.t;
+        @children
+    }
+    if !root.open: TouchArea { }
+}
+
+// All popovers, above the page.
 export component Popovers inherits Rectangle {
-    in property <length> bar;
-    in property <length> omnibox-x;
-    in property <length> omnibox-width;
-    // The window's own buttons take this much of the toolbar's right end.
-    in property <length> right-inset;
-    private property <length> right-edge: self.width - 10px - self.right-inset;
+    // The two ends of the bar, and its edge towards the page.
+    in property <length> bar-left;
+    in property <length> bar-right;
+    in property <length> bar-edge;
+    // The bar is a header, at the top.
+    in property <bool> down;
+    // Its glass, for src/app/glass.
+    out property <GlassShape> sheet: root.risen <= 0.01 ? { } : {
+        x: Glass.mix(Glass.seed-x, root.goal-x, root.risen),
+        y: Glass.mix(root.seed-y, root.goal-y, root.risen),
+        width: Glass.mix(Glass.seed-width, root.goal-width, root.risen),
+        height: Glass.mix(24px, root.goal-height, root.risen),
+        radius: Glass.mix(12px, 24px, clamp(root.risen, 0, 1)),
+    };
+
+    // More than what makes two drops flow into each other, so the sheet comes loose from the bar.
+    private property <length> gap: 12px;
+    private property <length> edge: root.down ? root.bar-edge + 4px : root.bar-edge - root.gap;
+    private property <length> room: root.down ? root.height - root.edge - 12px : root.edge - 12px;
+    private property <length> seed-y: root.down ? root.bar-edge - 32px : root.bar-edge + 12px;
+
+    private property <bool> rising: Shell.popover == Popover.downloads || Shell.popover == Popover.menu || Shell.popover == Popover.site
+        || Shell.popover == Popover.media || Shell.popover == Popover.profiles || Shell.popover == Popover.extensions || Shell.popover == Popover.capture
+        || Shell.popover == Popover.print || Shell.popover == Popover.extension || (Shell.popover == Popover.suggestions && Shell.suggestions.length > 0);
+    private property <float> risen: root.rising ? 1 : 0;
+    animate risen { duration: root.rising ? Motion.glide : Motion.exit; easing: root.rising ? spring(0.12) : ease-in-out; }
+    // One sheet turns into the next; the first one has nothing to turn from.
+    private property <duration> turn: root.risen > 0.5 ? Motion.glide : 0ms;
+    private property <length> goal-x: Glass.goal-x;
+    private property <length> goal-y: Glass.goal-y;
+    private property <length> goal-width: Glass.goal-width;
+    private property <length> goal-height: Glass.goal-height;
+    animate goal-x, goal-y, goal-width, goal-height { duration: root.turn; easing: spring(0.05); }
 
     function left-of(x: length, w: length) -> length { return clamp(x, 8px, max(8px, root.width - w - 8px)); }
     function top-of(y: length, h: length) -> length { return clamp(y, 8px, max(8px, root.height - h - 8px)); }
@@ -466,70 +561,161 @@ export component Popovers inherits Rectangle {
     if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins: TouchArea {
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
     }
-    // Each popover grows out of the corner nearest its trigger.
+    Plate { shape: root.sheet; background: Theme.surface-container; }
+
     suggestions := Presence { open: Shell.popover == Popover.suggestions && Shell.suggestions.length > 0; leave: 0ms; }
-    if suggestions.live: Suggestions {
-        leaving: !suggestions.open;
-        opacity: suggestions.t;
-        transform-scale: suggestions.scale;
-        transform-origin: { x: self.width / 2, y: 0px };
-        x: root.omnibox-x;
-        y: root.bar + 2px + suggestions.lift;
-        width: root.omnibox-width;
-        height: self.preferred-height;
+    if suggestions.live: Rising {
+        open: suggestions.open;
+        t: suggestions.t;
+        sheet: root.sheet;
+        side: 0.5; whole: true;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: root.bar-right - root.bar-left;
+        contents-height: suggestions-body.height;
+        suggestions-body := Suggestions { bare: true; leaving: !suggestions.open; width: root.bar-right - root.bar-left; }
     }
     downloads := Presence { open: Shell.popover == Popover.downloads; }
-    if downloads.live: Downloads {
-        leaving: !downloads.open;
-        opacity: downloads.t;
-        transform-scale: downloads.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + downloads.lift;
-        height: self.preferred-height;
+    if downloads.live: Rising {
+        open: downloads.open;
+        t: downloads.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: downloads-body.width;
+        contents-height: downloads-body.height;
+        downloads-body := Downloads { bare: true; leaving: !downloads.open; height: self.preferred-height; }
     }
     menu := Presence { open: Shell.popover == Popover.menu; }
-    if menu.live: MenuList {
-        leaving: !menu.open;
-        opacity: menu.t;
-        transform-scale: menu.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + menu.lift;
-        height: self.preferred-height;
-        rows: Shell.menu;
-        chosen(id) => { Shell.command(id); }
+    if menu.live: Rising {
+        open: menu.open;
+        t: menu.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: menu-body.width;
+        contents-height: menu-body.height;
+        menu-body := MenuList { bare: true; leaving: !menu.open; height: self.preferred-height; rows: Shell.menu; chosen(id) => { Shell.command(id); } }
     }
     site := Presence { open: Shell.popover == Popover.site; }
-    if site.live: SitePanel {
-        leaving: !site.open;
-        opacity: site.t;
-        transform-scale: site.scale;
-        transform-origin: { x: 0px, y: 0px };
-        x: root.omnibox-x;
-        y: root.bar + site.lift;
-        height: self.preferred-height;
+    if site.live: Rising {
+        open: site.open;
+        t: site.t;
+        sheet: root.sheet;
+        side: Glass.site-side;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: site-body.width;
+        contents-height: site-body.height;
+        site-body := SitePanel { bare: true; leaving: !site.open; height: self.preferred-height; }
     }
     media := Presence { open: Shell.popover == Popover.media; }
-    if media.live: MediaHub {
-        leaving: !media.open;
-        opacity: media.t;
-        transform-scale: media.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + media.lift;
-        height: self.preferred-height;
+    if media.live: Rising {
+        open: media.open;
+        t: media.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: media-body.width;
+        contents-height: media-body.height;
+        media-body := MediaHub { bare: true; leaving: !media.open; height: self.preferred-height; }
     }
     profiles := Presence { open: Shell.popover == Popover.profiles; }
-    if profiles.live: Profiles {
-        leaving: !profiles.open;
-        opacity: profiles.t;
-        transform-scale: profiles.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + profiles.lift;
-        height: self.preferred-height;
+    if profiles.live: Rising {
+        open: profiles.open;
+        t: profiles.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: profiles-body.width;
+        contents-height: profiles-body.height;
+        profiles-body := Profiles { bare: true; leaving: !profiles.open; height: self.preferred-height; }
     }
+    extensions := Presence { open: Shell.popover == Popover.extensions; }
+    if extensions.live: Rising {
+        open: extensions.open;
+        t: extensions.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: extensions-body.width;
+        contents-height: extensions-body.height;
+        extensions-body := ExtensionList { bare: true; leaving: !extensions.open; height: self.preferred-height; }
+    }
+    capture := Presence { open: Shell.popover == Popover.capture; }
+    if capture.live: Rising {
+        open: capture.open;
+        t: capture.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: capture-body.width;
+        contents-height: capture-body.height;
+        capture-body := Capture { bare: true; leaving: !capture.open; height: self.preferred-height; }
+    }
+    print := Presence { open: Shell.popover == Popover.print; }
+    if print.live: Rising {
+        open: print.open;
+        t: print.t;
+        sheet: root.sheet;
+        side: 0.5;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: print-body.width;
+        contents-height: print-body.height;
+        print-body := PrintPanel { bare: true; leaving: !print.open; height: self.preferred-height; }
+    }
+    // The extension page is destroyed as it closes, so this one only animates in.
+    popup := Presence { open: Shell.popover == Popover.extension; leave: 0ms; }
+    if popup.live: Rising {
+        open: popup.open;
+        t: popup.t;
+        sheet: root.sheet;
+        side: 1;
+        left: root.bar-left;
+        right: root.bar-right;
+        edge: root.edge;
+        down: root.down;
+        room: root.room;
+        contents-width: Shell.extension-width;
+        contents-height: min(Shell.extension-height, root.room);
+        WebSurface { width: Shell.extension-width; height: min(Shell.extension-height, root.room); surface: 2; cursor: default; }
+    }
+
+    // These open where the pointer is.
     context := Presence { open: Shell.popover == Popover.context; }
     if context.live: MenuList {
         leaving: !context.open;
@@ -549,17 +735,8 @@ export component Popovers inherits Rectangle {
         transform-scale: logins.scale;
         transform-origin: { x: 0px, y: 0px };
         x: root.left-of(Shell.anchor-x, self.width);
-        y: root.top-of(Shell.anchor-y, self.preferred-height) + logins.lift;
-        height: self.preferred-height;
-    }
-    extensions := Presence { open: Shell.popover == Popover.extensions; }
-    if extensions.live: ExtensionList {
-        leaving: !extensions.open;
-        opacity: extensions.t;
-        transform-scale: extensions.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + extensions.lift;
+        // Not over the bar it may have been opened from.
+        y: root.down ? root.top-of(Shell.anchor-y, self.preferred-height) + logins.lift : clamp(Shell.anchor-y, 8px, max(8px, root.edge - self.preferred-height)) + logins.lift;
         height: self.preferred-height;
     }
     group := Presence { open: Shell.popover == Popover.group; }
@@ -571,39 +748,6 @@ export component Popovers inherits Rectangle {
         x: root.left-of(Shell.anchor-x, self.width);
         y: root.top-of(Shell.anchor-y, self.preferred-height) + group.lift;
         height: self.preferred-height;
-    }
-    capture := Presence { open: Shell.popover == Popover.capture; }
-    if capture.live: Capture {
-        leaving: !capture.open;
-        opacity: capture.t;
-        transform-scale: capture.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + capture.lift;
-        height: self.preferred-height;
-    }
-    print := Presence { open: Shell.popover == Popover.print; }
-    if print.live: PrintPanel {
-        leaving: !print.open;
-        opacity: print.t;
-        transform-scale: print.scale;
-        transform-origin: { x: self.width / 2, y: 0px };
-        x: (root.width - self.width) / 2;
-        y: root.bar + 20px + print.lift;
-        height: self.preferred-height;
-    }
-    // The extension page is destroyed as it closes, so this one only animates in.
-    popup := Presence { open: Shell.popover == Popover.extension; leave: 0ms; }
-    if popup.live: Sheet {
-        leaving: !popup.open;
-        opacity: popup.t;
-        transform-scale: popup.scale;
-        transform-origin: { x: self.width, y: 0px };
-        x: root.right-edge - self.width;
-        y: root.bar + popup.lift;
-        width: Shell.extension-width;
-        height: min(Shell.extension-height, root.height - root.bar - 12px);
-        WebSurface { width: parent.width; height: parent.height; surface: 2; cursor: default; }
     }
 }
 
@@ -648,15 +792,23 @@ export component PromptDialog inherits Dialog {
 // Bottom-left: the address under the pointer. Bottom-centre: messages.
 export component Notices inherits Rectangle {
     in property <length> top-right;
+    in property <length> page-left;
+    // The address bar, if it is at the bottom.
+    in property <length> bar-left;
+    in property <length> bar-top;
+    // A sheet has grown out of the bar.
+    in property <bool> crowded;
     status-in := Presence { open: Shell.status != ""; leave: 0ms; }
     tip-in := Presence { open: Shell.tooltip != ""; leave: 0ms; }
     offer-in := Presence { open: Shell.offer-save; leave: 0ms; }
     toast-in := Presence { open: Shell.toast != ""; leave: 0ms; }
     if status-in.live: Rectangle {
         opacity: status-in.t;
-        x: 0px;
-        y: parent.height - self.height;
-        width: min(status.preferred-width + 20px, parent.width * 0.6);
+        x: root.page-left;
+        // Beside the bar if there is room, else above it.
+        private property <bool> beside: root.bar-left - root.page-left >= 220px;
+        y: (self.beside ? parent.height : root.bar-top - 8px) - self.height;
+        width: min(status.preferred-width + 20px, self.beside ? root.bar-left - root.page-left - 8px : parent.width * 0.6);
         height: 26px;
         border-top-right-radius: 8px;
         background: Theme.surface-container-high;
@@ -694,10 +846,11 @@ export component Notices inherits Rectangle {
     }
     if toast-in.live: Rectangle {
         opacity: toast-in.t;
-        y: parent.height - self.height - 24px - toast-in.lift;
+        y: root.crowded ? root.top-right + 8px + toast-in.lift : min(root.bar-top - 16px, parent.height - 24px) - self.height - toast-in.lift;
+        animate y { duration: Motion.glide; easing: Motion.settle; }
         width: min(message.preferred-width + 24px, parent.width - 48px);
-        height: max(48px, message.preferred-height);
-        border-radius: Theme.shape-sm;
+        height: max(44px, message.preferred-height);
+        border-radius: 22px;
         background: Shell.toast-error ? Theme.error-container : Theme.on-surface;
         drop-shadow-blur: 12px;
         drop-shadow-color: #00000055;
@@ -707,8 +860,8 @@ export component Notices inherits Rectangle {
             padding-right: 6px;
             spacing: 8px;
             Text { text: Shell.toast; max-width: 560px; wrap: word-wrap; vertical-alignment: center; color: Shell.toast-error ? Theme.on-error-container : Theme.surface; }
-            if Shell.toast-action != "": TextButton { y: 4px; text: Shell.toast-action; content-color: Theme.dark ? Theme.light-primary : Theme.dark-primary; clicked => { Shell.command("toast-action"); } }
-            IconButton { y: 8px; size: 32px; icon-size: 16px; icon: Icons.close; tooltip: "Dismiss"; clicked => { Shell.command("toast-close"); } }
+            if Shell.toast-action != "": TextButton { y: 2px; text: Shell.toast-action; content-color: Theme.dark ? Theme.light-primary : Theme.dark-primary; clicked => { Shell.command("toast-action"); } }
+            IconButton { y: 6px; size: 32px; icon-size: 16px; icon: Icons.close; tint: Shell.toast-error ? Theme.on-error-container : Theme.surface; tooltip: "Dismiss"; clicked => { Shell.command("toast-close"); } }
         }
     }
 }

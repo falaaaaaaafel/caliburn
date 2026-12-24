@@ -61,7 +61,7 @@ impl App {
             return self.close_popover();
         }
         self.anchor_at_pointer();
-        self.shell().set_anchor_y(self.ui.get_bar_bottom());
+        self.shell().set_anchor_y(self.ui.get_bar_edge());
         self.list_logins(view.id);
     }
 

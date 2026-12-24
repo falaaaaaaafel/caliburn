@@ -62,6 +62,8 @@ pub enum EngineEvent {
     /// The back stack changed without a load.
     History { view: ViewId, back: bool, forward: bool },
     Progress { view: ViewId, progress: f64 },
+    /// The document was scrolled to here, in its own pixels.
+    Scrolled { view: ViewId, y: f64 },
     Loaded { view: ViewId, url: String, status: i32 },
     /// The icon URLs the page advertises.
     FaviconUrls { view: ViewId, urls: Vec<String> },
@@ -101,6 +103,7 @@ impl EngineEvent {
             | Self::Loading { view, .. }
             | Self::History { view, .. }
             | Self::Progress { view, .. }
+            | Self::Scrolled { view, .. }
             | Self::Loaded { view, .. }
             | Self::FaviconUrls { view, .. }
             | Self::Status { view, .. }
@@ -198,15 +201,18 @@ wrap_render_handler! {
             // SAFETY: CEF passes width×height BGRA pixels, valid during this call.
             let pixels = unsafe { std::slice::from_raw_parts(buffer, width as usize * height as usize * 4) };
             self.target(type_).paint(pixels, width, height, dirty_rects.unwrap_or_default());
+            self.painted(type_, dirty_rects, (width, height));
             self.frame();
         }
 
         fn on_accelerated_paint(
-            &self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty_rects: Option<&[Rect]>,
+            &self, _browser: Option<&mut Browser>, type_: PaintElementType, dirty_rects: Option<&[Rect]>,
             info: Option<&AcceleratedPaintInfo>,
         ) {
             let Some(info) = info else { return };
             if self.target(type_).paint_accelerated(info) {
+                let size = &info.extra.coded_size;
+                self.painted(type_, dirty_rects, (size.width, size.height));
                 self.frame();
             } else if hardware_failed() {
                 emit(EngineEvent::HardwareFailed);
@@ -241,6 +247,10 @@ wrap_render_handler! {
             self.view.drag_accepted.store(operation.as_ref().0 != 0, Ordering::Release);
         }
 
+        fn on_scroll_offset_changed(&self, _browser: Option<&mut Browser>, _x: f64, y: f64) {
+            emit(EngineEvent::Scrolled { view: self.view.id, y });
+        }
+
         fn on_ime_composition_range_changed(
             &self, _browser: Option<&mut Browser>, _selected_range: Option<&Range>, character_bounds: Option<&[Rect]>,
         ) {
@@ -254,6 +264,17 @@ wrap_render_handler! {
 impl Render {
     fn target(&self, kind: PaintElementType) -> &super::surface::Surface {
         if kind == PaintElementType::POPUP { &self.view.popup } else { &self.view.surface }
+    }
+
+    /// Remember which part of the page is new. Without rectangles that is all of it.
+    fn painted(&self, kind: PaintElementType, dirty: Option<&[Rect]>, (width, height): (i32, i32)) {
+        if kind == PaintElementType::POPUP {
+            return;
+        }
+        let dirty = dirty.filter(|d| !d.is_empty()).map_or_else(|| vec![Rect { x: 0, y: 0, width, height }], <[Rect]>::to_vec);
+        let mut painted = lock(&self.view.painted);
+        let new = super::view::around(painted.take().into_iter().chain(dirty));
+        *painted = new;
     }
 
     /// Tell the UI once; it always draws the newest frame.

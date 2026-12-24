@@ -26,7 +26,7 @@ pub fn on_engine_event(event: EngineEvent) {
     }
 }
 
-fn is_web(url: &str) -> bool {
+pub(super) fn is_web(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
@@ -97,7 +97,13 @@ impl App {
                     self.shell().set_blocked(self.active_view().map_or(0, |v| v.blocked.load(Ordering::Relaxed)) as i32);
                 }
             }
-            EngineEvent::Loaded { view, url, status } => self.loaded(view, &url, status),
+            EngineEvent::Loaded { view, url, status } => {
+                self.loaded(view, &url, status);
+                self.look_at_bottom(view);
+                // Most of what such a page draws at the bottom, it draws after it was loaded.
+                later(Duration::from_millis(1500), move |app| app.look_at_bottom(view));
+            }
+            EngineEvent::Scrolled { view, y } => self.scrolled(view, y),
             EngineEvent::FaviconUrls { view, urls } => self.favicon_urls(view, &urls),
             EngineEvent::Status { view, text } => {
                 self.tab_of(view, |t| t.status.clone_from(&text));
@@ -193,6 +199,9 @@ impl App {
 
     fn address_changed(&self, view: ViewId, url: &str) {
         super::passwords::page_shown(view, url);
+        if self.active_view().is_some_and(|v| v.id == view) {
+            self.whole_bar();
+        }
         let mut before = String::new();
         let mut loading = false;
         let icon = self.icon_of(url);

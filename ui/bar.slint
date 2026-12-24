@@ -1,0 +1,386 @@
+// The address bar: three drops of glass that float over the bottom of the page. The first goes back
+// and forward, the middle one holds the address, the last one the tools. They flow into one while an
+// address is typed, and into a small one with the site's name while the page scrolls down.
+
+import { Theme, Icons, Icon, IconButton, ReloadButton, LinearProgress, Motion } from "theme.slint";
+import { Shell, Popover, ExtensionButton } from "state.slint";
+import { SiteIcon } from "tabs.slint";
+import { Glass, GlassShape, Plate } from "glass.slint";
+
+component GlassButton inherits IconButton {
+    tint: Glass.ink;
+    layer: Glass.ink;
+    selected-fill: Glass.layer;
+    selected-tint: Glass.ink;
+    size: 38px;
+}
+
+component ExtensionIcon inherits Rectangle {
+    in property <ExtensionButton> extension;
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: Glass.ink.with-alpha(ta.has-hover ? 0.10 : 0);
+    animate background { duration: Motion.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: extension.name;
+    accessible-action-default => { Shell.item("extension", root.extension.id); }
+    SiteIcon {
+        icon: root.extension.icon;
+        has-icon: root.extension.has-icon;
+        initial: root.extension.initial;
+        transform-scale: ta.pressed ? 0.92 : ta.has-hover ? 1.1 : 1;
+        animate transform-scale { duration: Motion.fast; easing: ease-out; }
+    }
+    if root.extension.badge != "": Rectangle {
+        x: parent.width - self.width;
+        y: parent.height - 14px;
+        width: badge.preferred-width + 8px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.primary;
+        badge := Text { text: root.extension.badge; font-size: 9px; font-weight: 700; color: Theme.on-primary; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Shell.item("extension-menu", root.extension.id); }
+        }
+        clicked => { Shell.item("extension", root.extension.id); }
+    }
+}
+
+export component Bar inherits Rectangle {
+    // 0 while the page has the whole screen.
+    in property <float> presence: 1;
+    // Where the page starts: the bar is over its middle.
+    in property <length> page-left;
+    // The page keeps this much of the window free for the bar where it must not cover anything.
+    out property <length> dock: root.full + 16px;
+
+    out property <bool> typing: input.has-focus;
+    // The bar at rest, for what opens over it.
+    out property <length> rest-top: root.height - root.full - 10px;
+    out property <length> rest-left: root.page-left + (root.page-width - root.span) / 2;
+    out property <length> span: min(760px, root.page-width - 32px);
+    out property <GlassShape> nav: root.presence <= 0 || root.nav-in >= 0.999 ? { } : {
+        x: root.middle-x - Glass.mix(root.gap + root.nav-width, -24px, root.nav-in),
+        y: root.top + (address.height - root.nav-height) / 2,
+        width: Glass.mix(root.nav-width, 20px, root.nav-in),
+        height: root.nav-height,
+        radius: root.nav-height / 2,
+    };
+    out property <GlassShape> middle: root.presence <= 0 ? { } : { x: root.middle-x, y: root.top, width: address.width, height: address.height, radius: address.height / 2 };
+    out property <GlassShape> tools: root.presence <= 0 || root.tools-in >= 0.999 ? { } : {
+        x: root.middle-x + address.width + Glass.mix(root.gap, -44px, root.tools-in),
+        y: root.top + (address.height - root.tools-height) / 2,
+        width: Glass.mix(root.tools-width, 20px, root.tools-in),
+        height: root.tools-height,
+        radius: root.tools-height / 2,
+    };
+
+    public function focus-address() { input.focus(); input.select-all(); }
+    public function blur-address() { input.clear-focus(); }
+
+    // Room between two drops: just more than what makes them flow into each other.
+    private property <length> gap: 12px;
+    private property <length> full: Shell.compact ? 42px : 48px;
+    private property <length> tiny: 30px;
+    // The pointer came to the small bar.
+    private property <bool> awake;
+    private property <bool> is-small: Shell.small && !root.awake && !root.typing && Shell.popover == Popover.none;
+    changed typing => { if (self.typing) { Shell.small = false; } }
+    private property <bool> asked-small: Shell.small;
+    changed asked-small => { if (self.asked-small) { root.awake = false; } }
+
+    private property <float> small: root.is-small ? 1 : 0;
+    animate small { duration: Motion.glide; easing: Motion.drop; }
+    private property <float> wide: root.typing ? 1 : 0;
+    animate wide { duration: Motion.glide; easing: Motion.settle; }
+    private property <bool> has-nav: Shell.can-back || Shell.can-forward || Shell.home-button;
+    private property <float> budded: root.has-nav ? 1 : 0;
+    animate budded { duration: Motion.glide; easing: Motion.drop; }
+    // How far the outer drops are inside the middle one. They are in long before it has its new shape.
+    private property <float> nav-in: clamp(1.8 * max(root.wide, max(root.small, 1 - root.budded)), 0, 1);
+    private property <float> tools-in: clamp(1.8 * max(root.wide, root.small), 0, 1);
+    private property <length> nav-height: Glass.mix(address.height, address.height * 0.3, root.nav-in);
+    private property <length> tools-height: Glass.mix(address.height, address.height * 0.3, root.tools-in);
+    private property <length> nav-width: max(root.full, nav-row.preferred-width + root.inset * 2);
+    private property <length> tools-width: max(root.full, tools-row.preferred-width + root.inset * 2);
+    animate nav-width, tools-width { duration: Motion.glide; easing: Motion.settle; }
+    private property <length> inset: (root.full - 38px) / 2;
+
+    // The middle one between its drops, over them, and small.
+    private property <length> before: (root.nav-width + root.gap) * root.budded;
+    private property <length> after: root.tools-width + root.gap;
+    private property <length> open-x: root.rest-left + root.before * (1 - root.wide);
+    private property <length> open-width: root.span - (root.before + root.after) * (1 - root.wide);
+    private property <length> page-width: root.width - root.page-left;
+    private property <length> middle-x: Glass.mix(root.open-x, root.page-left + (root.page-width - root.small-width) / 2, root.small);
+    // Comes up from under the window's edge.
+    private property <length> top: root.height - (address.height + Glass.mix(10px, 8px, root.small)) * root.presence + 30px * (1 - root.presence);
+    private property <length> small-width: min(name.preferred-width + (Shell.insecure ? 62px : 36px), root.span);
+
+    private property <float> dark: (Glass.on ? Glass.dark-behind : Theme.dark) ? 1 : 0;
+    animate dark { duration: Motion.medium; easing: ease-in-out; }
+    init => { Glass.dark = self.dark; }
+    changed dark => { Glass.dark = self.dark; }
+
+    Plate { shape: root.nav; }
+    Plate { shape: root.tools; }
+    Plate { shape: root.middle; }
+
+    // Around all three, so the page does not feel the pointer in the gaps.
+    zone := TouchArea {
+        visible: root.presence > 0;
+        x: Glass.mix(root.rest-left, root.middle-x, root.small);
+        y: root.top;
+        width: Glass.mix(root.span, address.width, root.small);
+        height: address.height + 10px;
+        changed has-hover => { root.awake = self.has-hover; }
+
+        address := TouchArea {
+            x: root.middle-x - zone.x;
+            y: 0px;
+            width: Glass.mix(root.open-width, root.small-width, root.small);
+            height: Glass.mix(root.full, root.tiny, root.small);
+            mouse-cursor: root.is-small ? MouseCursor.pointer : MouseCursor.text;
+            clicked => {
+                if (root.is-small) { Shell.small = false; } else if (!root.typing) { root.focus-address(); }
+            }
+
+            private property <length> left: 44px * (1 - root.small) + 14px * root.small;
+            private property <length> right: (icons.preferred-width + root.inset) * (1 - root.small) + 14px * root.small;
+
+            if root.typing: Icon { x: 15px; y: (parent.height - self.height) / 2; size: 18px; icon: Icons.search; tint: Glass.ink-soft; opacity: root.wide; }
+            if !root.typing && root.small < 0.5: GlassButton {
+                x: root.inset;
+                y: (address.height - self.height) / 2;
+                opacity: 1 - root.small * 2;
+                icon: Shell.secure ? Icons.lock : Shell.insecure ? Icons.warning : Shell.web ? Icons.info : Icons.search;
+                icon-size: 17px;
+                tint: Shell.insecure ? root.alarm : Glass.ink-soft;
+                tooltip: "Site information and permissions";
+                selected: Shell.popover == Popover.site && Glass.site-side == 0;
+                clicked => { if (Shell.place == "") { root.focus-address(); } else { Glass.site-side = 0; Shell.command("site-info"); } }
+            }
+
+            // Which site this is; the whole address appears while it is typed.
+            Rectangle {
+                private property <length> room: address.width - address.left - address.right;
+                private property <length> wanted: name.preferred-width + (Shell.insecure ? 24px : 0px);
+                width: min(self.wanted, self.room);
+                x: clamp((address.width - self.width) / 2, address.left, max(address.left, address.width - address.right - self.width));
+                opacity: 1 - root.wide;
+                visible: self.opacity > 0;
+                clip: true;
+                if Shell.insecure: Icon { x: 0px; y: (parent.height - self.height) / 2; size: 15px; icon: Icons.warning; tint: root.alarm; opacity: root.small; }
+                name := Text {
+                    x: Shell.insecure ? 24px : 0px;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    text: Shell.place == "" ? "Search or enter address" : Shell.place;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    font-size: root.is-small ? 13px : 15px;
+                    font-weight: 600;
+                    color: Shell.place == "" ? Glass.ink-soft : Glass.ink;
+                }
+            }
+
+            Rectangle {
+                x: 44px;
+                width: address.width - self.x - (Shell.url == "" ? 18px : 48px);
+                opacity: root.wide;
+                clip: true;
+                FocusScope {
+                    capture-key-pressed(event) => {
+                        // The best match is the lowest, next to the bar.
+                        if (root.list-open && event.text == Key.UpArrow) {
+                            Shell.suggestion = Shell.suggestion + 1 >= Shell.suggestions.length ? -1 : Shell.suggestion + 1;
+                            return accept;
+                        }
+                        if (root.list-open && event.text == Key.DownArrow) {
+                            Shell.suggestion = Shell.suggestion < 0 ? Shell.suggestions.length - 1 : Shell.suggestion - 1;
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) { Shell.command("escape"); return accept; }
+                        reject
+                    }
+                    input := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> Shell.url;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: 15px;
+                        color: Glass.ink;
+                        selection-background-color: Glass.ink.with-alpha(0.25);
+                        selection-foreground-color: Glass.ink;
+                        accessible-role: text-input;
+                        accessible-label: "Address and search bar";
+                        edited => { Shell.edited(self.text); }
+                        accepted => {
+                            if (root.list-open && Shell.suggestion >= 0) { Shell.choose-suggestion(Shell.suggestion); } else { Shell.navigate(self.text); }
+                        }
+                        changed has-focus => { if (!self.has-focus) { Shell.command("omnibox-left"); } }
+                    }
+                }
+                if Shell.url == "" && root.typing: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Search or enter address";
+                    vertical-alignment: center;
+                    font-size: 15px;
+                    color: Glass.ink-soft;
+                }
+                // Until it has the focus, a click on the field selects it all.
+                if !root.typing: TouchArea { mouse-cursor: address.mouse-cursor; clicked => { address.clicked(); } }
+            }
+            if root.typing && Shell.url != "": GlassButton {
+                x: address.width - self.width - root.inset;
+                y: (address.height - self.height) / 2;
+                icon: Icons.cross;
+                icon-size: 18px;
+                tint: Glass.ink-soft;
+                tooltip: "Clear";
+                clicked => { Shell.url = ""; Shell.edited(""); input.focus(); }
+            }
+
+            icons := HorizontalLayout {
+                visible: !root.typing && root.small < 0.5;
+                x: address.width - self.width - root.inset;
+                y: (address.height - 38px) / 2;
+                width: self.preferred-width;
+                height: 38px;
+                opacity: clamp(1 - root.small * 2, 0, 1);
+                if Shell.popup-blocked: GlassButton { icon: Icons.open-external; badge: true; tooltip: "A pop-up was blocked"; clicked => { Glass.site-side = 0; Shell.command("site-info"); } }
+                if Shell.has-logins: GlassButton { icon: Icons.key; tooltip: "Fill in a saved password"; selected: Shell.popover == Popover.logins; clicked => { Shell.command("logins"); } }
+                if Shell.zoom != 100: Rectangle {
+                    y: 4px;
+                    width: 52px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: Glass.layer;
+                    accessible-role: button;
+                    accessible-label: "Back to the usual zoom";
+                    accessible-action-default => { Shell.command("zoom-reset"); }
+                    Text { text: Shell.zoom + "%"; font-size: Theme.label-md; font-weight: 600; color: Glass.ink; }
+                    TouchArea { mouse-cursor: pointer; clicked => { Shell.command("zoom-reset"); } }
+                }
+                if Shell.installable: GlassButton { icon: Icons.install; tooltip: "Install this site as an app"; clicked => { Shell.command("install-app"); } }
+                if Shell.hid-active != "": GlassButton { icon: Icons.usb; selected: true; tooltip: "Connected: " + Shell.hid-active; clicked => { Glass.site-side = 0; Shell.command("site-info"); } }
+                if Shell.reader: GlassButton { icon: Icons.article; tooltip: "Reader mode (Ctrl+Alt+R)"; clicked => { Shell.command("reader"); } }
+                if Shell.web && root.span >= 560px: GlassButton {
+                    // Peaks halfway between the two states: the star pops either way.
+                    private property <float> pop: Shell.bookmarked ? 1 : 0;
+                    animate pop { duration: Motion.pop; easing: Motion.springy; }
+                    icon-scale: 1 + 1.4 * self.pop * (1 - self.pop);
+                    icon: Shell.bookmarked ? Icons.star : Icons.star-outline;
+                    tooltip: Shell.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+                    clicked => { Shell.command("bookmark"); }
+                }
+                if Shell.web || Shell.loading: ReloadButton {
+                    size: 38px;
+                    icon-size: 19px;
+                    tint: Glass.ink;
+                    layer: Glass.ink;
+                    loading: Shell.loading;
+                    tooltip: Shell.loading ? "Stop" : "Reload (Ctrl+R)";
+                    clicked => { Shell.command(Shell.loading ? "stop" : "reload"); }
+                }
+            }
+            if Shell.loading: LinearProgress {
+                x: address.height / 2;
+                y: address.height - 3px;
+                width: address.width - address.height;
+                height: 2px;
+                progress: Shell.progress;
+            }
+        }
+
+        Rectangle {
+            x: root.nav.x - zone.x;
+            y: 0px;
+            width: root.nav.width;
+            height: address.height;
+            visible: root.nav-in < 0.5;
+            opacity: 1 - root.nav-in * 2;
+            clip: true;
+            nav-row := HorizontalLayout {
+                x: root.inset;
+                y: (parent.height - 38px) / 2;
+                width: self.preferred-width;
+                height: 38px;
+                GlassButton { icon: Icons.back; tooltip: "Back (Alt+←)"; enabled: Shell.can-back; clicked => { Shell.command("back"); } }
+                if Shell.can-forward: GlassButton { icon: Icons.forward; tooltip: "Forward (Alt+→)"; clicked => { Shell.command("forward"); } }
+                if Shell.home-button: GlassButton { icon: Icons.home; tooltip: "Home"; clicked => { Shell.command("home"); } }
+            }
+        }
+
+        Rectangle {
+            x: root.tools.x - zone.x;
+            y: 0px;
+            width: root.tools.width;
+            height: address.height;
+            visible: root.tools-in < 0.5;
+            opacity: 1 - root.tools-in * 2;
+            clip: true;
+            tools-row := HorizontalLayout {
+                x: root.inset;
+                y: (parent.height - 38px) / 2;
+                width: self.preferred-width;
+                height: 38px;
+                for extension in Shell.extensions: Rectangle {
+                    width: extension.pinned ? 38px : 0px;
+                    if extension.pinned: ExtensionIcon { extension: extension; }
+                }
+                if Shell.extensions.length > 0: GlassButton { icon: Icons.extension; tooltip: "Extensions"; selected: Shell.popover == Popover.extensions; clicked => { Shell.command("extensions-list"); } }
+                if Shell.media.length > 0: GlassButton { icon: Icons.music; tooltip: "Media"; selected: Shell.popover == Popover.media; clicked => { Shell.command("media"); } }
+                if Shell.downloads-active > 0 || Shell.popover == Popover.downloads: Rectangle {
+                    width: 38px;
+                    GlassButton { icon: Icons.download; tooltip: "Downloads (Ctrl+J)"; selected: Shell.popover == Popover.downloads; clicked => { Shell.command("downloads"); } }
+                    if Shell.downloads-active > 0: LinearProgress { x: 8px; y: 33px; width: 22px; height: 3px; progress: Shell.downloads-progress; }
+                }
+                // How much was blocked on this page; the panel has the switch.
+                if Shell.web && root.span >= 560px: Rectangle {
+                    width: Shell.blocked > 0 ? count.preferred-width + 38px : 38px;
+                    accessible-role: button;
+                    accessible-label: "Blocking: " + Shell.blocked + " on this page";
+                    accessible-action-default => { shield-ta.clicked(); }
+                    Rectangle {
+                        border-radius: 19px;
+                        background: Glass.ink.with-alpha(shield-ta.has-hover ? 0.10 : 0);
+                        animate background { duration: Motion.fast; easing: ease-out; }
+                        Icon { x: 10px; size: 18px; icon: Icons.shield; tint: Glass.ink.with-alpha(Shell.shield ? 1 : 0.38); }
+                        count := Text {
+                            x: 31px;
+                            height: parent.height;
+                            visible: Shell.blocked > 0;
+                            text: Shell.blocked;
+                            vertical-alignment: center;
+                            font-size: Theme.label-md;
+                            font-weight: 600;
+                            color: Glass.ink;
+                        }
+                    }
+                    shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Glass.site-side = 1; Shell.command("site-info"); } }
+                }
+                GlassButton {
+                    icon: Icons.more;
+                    tooltip: "Menu";
+                    selected: Shell.popover == Popover.menu;
+                    // The dots lie down while their menu is open.
+                    icon-rotation: self.selected ? 90deg : 0deg;
+                    animate icon-rotation { duration: Motion.pop; easing: Motion.springy; }
+                    badge: Shell.update != "";
+                    badge-color: Theme.primary;
+                    clicked => { Shell.command("menu"); }
+                }
+            }
+        }
+    }
+
+    private property <bool> list-open: Shell.popover == Popover.suggestions && Shell.suggestions.length > 0;
+    private property <color> alarm: #ff9f95.mix(#b3261e, Glass.dark);
+}

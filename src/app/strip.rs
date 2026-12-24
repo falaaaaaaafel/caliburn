@@ -48,6 +48,8 @@ pub struct Tab {
     /// Scroll position to return to after waking up.
     pub scroll: Option<(f64, f64)>,
     pub fullscreen: bool,
+    /// The page ends above the address bar, see `bar.rs`.
+    pub docked: bool,
     pub blocked_popup: Option<String>,
     pub readable: bool,
     /// The page links a Web App Manifest.
@@ -100,6 +102,7 @@ impl Tab {
             last_used: Instant::now(),
             scroll: None,
             fullscreen: false,
+            docked: false,
             blocked_popup: None,
             readable: false,
             manifest: false,

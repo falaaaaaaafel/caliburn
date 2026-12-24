@@ -42,6 +42,8 @@ pub struct Inner {
     /// The open `<select>` list, drawn above the page.
     pub popup: Surface,
     pub popup_rect: Mutex<Option<Rect>>,
+    /// The part of the page that changed since the window last took a frame, in its pixels.
+    pub painted: Mutex<Option<Rect>>,
     pub browser: Mutex<Option<Browser>>,
     /// Address of the main frame, readable from CEF's IO thread.
     pub url: Mutex<String>,
@@ -88,6 +90,14 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The smallest rectangle around all of them.
+pub fn around(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+    rects.into_iter().filter(|r| r.width > 0 && r.height > 0).reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, width: (a.x + a.width).max(b.x + b.width) - x, height: (a.y + a.height).max(b.y + b.height) - y }
+    })
+}
+
 /// Window geometry a view starts with.
 #[derive(Debug, Clone, Copy)]
 pub struct Geometry {
@@ -104,6 +114,7 @@ impl View {
             surface: Surface::for_window(window),
             popup: Surface::for_window(window),
             popup_rect: Mutex::default(),
+            painted: Mutex::default(),
             browser: Mutex::default(),
             url: Mutex::new(start_url.clone().unwrap_or_default()),
             cdp: cdp::Channel::default(),

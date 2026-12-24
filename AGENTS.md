@@ -76,6 +76,16 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 
 Chromium draws off screen. `cef_engine/surface.rs` turns frames into Slint textures by one of three paths: dmabuf (GPU), pixel upload, or pixel buffers when there is no OpenGL.
 
+### Glass
+
+The address bar at the bottom (`ui/bar.slint`) and the sheets that grow out of it (`Rising` in `ui/popovers.slint`) are glass over the live page. Slint only says where the glass is: up to four rounded shapes (`GlassShape`), gathered into a `Scene` before each frame. `app/glass` makes one picture of them from the page's newest frame, and Slint draws that under the icons and the text.
+
+- `gpu.rs` and `glass.frag` draw it with OpenGL, inside Slint's own context: whatever they change there, they put back (`Kept`). `cpu.rs` draws the same without a lens where there is no OpenGL. Change the tints in both; the tests in `cpu.rs` hold the text to WCAG's 4.5 : 1 over any page.
+- An idle window draws nothing. A frame of the page only counts if it changed near the glass (`View::painted`), and simple glass follows a video at 15 pictures a second. After a change here, measure an idle window and a page that moves elsewhere.
+- `Detail::Simple` (no lens) is for battery and for graphics without a card, `None` for `glass = "off"`; `App::choose_glass` decides.
+- The bar covers the end of the page. `bottom.js` asks whether something there has to stay visible, such as the text field of a chat; then the page ends above the bar (`Pane.docked`).
+- Positions that move with an animation belong into Slint. Colors that follow the page (`Glass.ink`) turn over with two limits, so that they do not flicker.
+
 ### `caliburn://` pages
 
 HTML/JS in `ui/pages/`, embedded with `include_str!` (rebuild after editing) and served by `app/internal.rs`; a new page is an entry in `PAGES` there. Pages call `caliburn://<page>/api/<call>`, answered on a worker thread by `app/api.rs`. Access control (frame origin plus a token per page and run) is in `cef_engine/pages.rs`, and what each page may call in `app::api::may_call`; the CSP there forbids inline scripts.

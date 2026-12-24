@@ -7,6 +7,7 @@
 mod address;
 pub mod api;
 mod apps;
+mod bar;
 pub mod bookmarks;
 mod capture;
 mod commands;
@@ -14,6 +15,7 @@ mod engine_events;
 mod extensions;
 mod favicon;
 pub mod file_drag;
+mod glass;
 mod hid;
 mod input;
 pub mod internal;
@@ -118,6 +120,10 @@ pub struct App {
     editing_group: Cell<strip::GroupId>,
     closed: RefCell<Vec<Closed>>,
     suggestions: RefCell<omnibox::Suggestions>,
+    glass: Rc<glass::Glass>,
+    reading: Cell<bar::Reading>,
+    /// When the page in front was last asked what it has at the bottom.
+    asked_bottom: Cell<Option<std::time::Instant>>,
     logins: RefCell<HashMap<ViewId, logins::Offer>>,
     to_save: RefCell<Option<logins::ToSave>>,
     toast_action: RefCell<Option<ToastAction>>,
@@ -244,6 +250,9 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         editing_group: Cell::new(0),
         closed: RefCell::default(),
         suggestions: RefCell::default(),
+        glass: Rc::default(),
+        reading: Cell::default(),
+        asked_bottom: Cell::default(),
         logins: RefCell::default(),
         to_save: RefCell::default(),
         toast_action: RefCell::default(),
@@ -388,14 +397,24 @@ impl App {
             self.check_for_updates();
         }
         let id = self.id;
-        if let Err(err) = self.ui.window().set_rendering_notifier(move |state, _| {
-            if let slint::RenderingState::RenderingSetup = state {
+        let (glass, ui) = (self.glass.clone(), self.ui.as_weak());
+        if let Err(err) = self.ui.window().set_rendering_notifier(move |state, api| match state {
+            slint::RenderingState::RenderingSetup => {
                 surface::init_shared_context(id);
+                glass.set_up(api);
                 windows::on_window(id, App::graphics_ready);
             }
+            slint::RenderingState::BeforeRendering => {
+                if let Some(ui) = ui.upgrade() {
+                    bar::draw_glass(&ui, &glass);
+                }
+            }
+            slint::RenderingState::RenderingTeardown => glass.tear_down(),
+            _ => {}
         }) {
             eprintln!("caliburn: pages are drawn from memory: {err}");
             surface::init_without_gl(id);
+            self.draw_glass_without_gl();
             later(Duration::ZERO, App::graphics_ready);
         }
         self.ui.show()?;
@@ -517,6 +536,8 @@ impl App {
         shell.set_vertical(config.appearance.vertical_tabs);
         shell.set_compact(config.appearance.compact_tabs);
         shell.set_csd(!config.appearance.system_title_bar);
+        self.ui.global::<Theme>().set_still(!config.appearance.animations);
+        self.choose_glass(config.appearance.glass);
         shell.set_home_button(config.general.show_home_button);
         shell.set_bookmarks_bar(config.general.show_bookmarks_bar);
     }
@@ -978,6 +999,7 @@ impl App {
                 can_back: t.back,
                 can_forward: t.forward,
                 crashed: t.crashed,
+                docked: t.docked,
                 cursor: MouseCursorInner::BuiltIn(t.cursor),
             })
             .collect();
@@ -996,6 +1018,8 @@ impl App {
             if !self.ui.get_omnibox_focused() {
                 shell.set_url(address::display(url).into());
             }
+            shell.set_place(address::place(url, &tab.title).into());
+            shell.set_title(tab.label().into());
             shell.set_web(web);
             shell.set_secure(url.starts_with("https://") && certificate == Some(true) && !refused);
             shell.set_insecure(url.starts_with("http://") && !crate::sites::is_this_computer(&services::host_of(url)) || refused);

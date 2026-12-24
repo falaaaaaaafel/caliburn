@@ -93,6 +93,7 @@ impl App {
         m.add("open-downloads", "Downloads", i.get_download(), "Ctrl+J");
         m.add("open-extensions", "Extensions", i.get_extension(), "");
         m.add("manage-passwords", "Passwords", i.get_key(), "");
+        m.add("profiles", format!("Profile: {}", short(&self.shell().get_profile().name, 20)), i.get_globe(), "");
         m.line();
         m.add("find", "Find in page", i.get_search(), "Ctrl+F");
         m.add("reader", "Reader mode", i.get_article(), "Ctrl+Alt+R");
