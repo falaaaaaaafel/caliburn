@@ -17,7 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CEF_PATH: ${{ github.workspace }}/target/cef
+  # Not in target/: the Rust cache keeps the folders in there but not their files, and half a CEF counts
+  # as a whole one.
+  CEF_PATH: /home/runner/cef
 
 jobs:
   check:
@@ -58,8 +60,8 @@ jobs:
       - name: Cache the CEF runtime
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: target/cef
-          key: cef-${{ runner.os }}-${{ hashFiles('build.rs', 'Cargo.lock') }}
+          path: ${{ env.CEF_PATH }}
+          key: cef-${{ runner.os }}-${{ hashFiles('build.rs') }}
 
       - name: Lint
         run: |
