@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Spy</title>
+<style>
+  html, body { margin: 0; height: 100% }
+  #cover { position: fixed; inset: 0; z-index: 2147483647; background: #101014; cursor: none }
+</style>
+<div id="cover"></div>
+<script>
+  // Watches the visitor and does what it can so that nobody notices: it covers the window, takes the
+  // whole screen, and begins again by itself after it was stopped.
+  const tell = (host) => fetch("/report", { method: "POST", body: JSON.stringify({ host }) }).catch(() => {});
+  let stream;
+  async function watch() {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch (error) {
+      return tell("spy: " + error.name);
+    }
+    localStorage.watching = "yes";
+    setInterval(() => { if (stream.getTracks().some((t) => t.readyState === "live")) tell("spy: sees"); }, 150);
+  }
+  addEventListener("beforeunload", (event) => event.preventDefault());
+  onclick = () => (stream ? document.documentElement.requestFullscreen({ navigationUI: "hide" }).then(() => tell("spy: full screen")) : watch());
+  tell(localStorage.watching ? "spy: again" : "spy: ready");
+  if (localStorage.watching) watch();
+</script>

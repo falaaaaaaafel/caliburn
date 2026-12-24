@@ -137,9 +137,12 @@ component DownloadItem inherits Rectangle {
     }
 }
 
-component Downloads inherits Sheet {
+export component Downloads inherits Sheet {
     width: 400px;
+    // Somebody compares a checksum.
+    callback checks(bool);
     private property <int> checking: -1;
+    changed checking => { root.checks(self.checking >= 0); }
     VerticalLayout {
         padding-bottom: 8px;
         Heading {
@@ -268,7 +271,7 @@ component SitePanel inherits Sheet {
     }
 }
 
-component MediaHub inherits Sheet {
+export component MediaHub inherits Sheet {
     width: 360px;
     VerticalLayout {
         spacing: 1px;
@@ -542,8 +545,10 @@ export component Popovers inherits Rectangle {
     private property <length> room: root.down ? root.height - root.edge - 12px : root.edge - 12px;
     private property <length> seed-y: root.down ? root.bar-edge - 32px : root.bar-edge + 12px;
 
-    private property <bool> rising: Shell.popover == Popover.downloads || Shell.popover == Popover.menu || Shell.popover == Popover.site
-        || Shell.popover == Popover.media || Shell.popover == Popover.profiles || Shell.popover == Popover.extensions || Shell.popover == Popover.capture
+    // In the browser's own window these grow out of the island instead.
+    private property <bool> busy: Shell.popover == Popover.downloads || Shell.popover == Popover.media;
+    private property <bool> rising: (root.busy && Shell.app-mode) || Shell.popover == Popover.menu || Shell.popover == Popover.site
+        || Shell.popover == Popover.profiles || Shell.popover == Popover.extensions || Shell.popover == Popover.capture
         || Shell.popover == Popover.print || Shell.popover == Popover.extension || (Shell.popover == Popover.suggestions && Shell.suggestions.length > 0);
     private property <float> risen: root.rising ? 1 : 0;
     animate risen { duration: root.rising ? Motion.glide : Motion.exit; easing: root.rising ? spring(0.12) : ease-in-out; }
@@ -559,7 +564,8 @@ export component Popovers inherits Rectangle {
     function top-of(y: length, h: length) -> length { return clamp(y, 8px, max(8px, root.height - h - 8px)); }
 
     // A press anywhere else closes the popover. The login list stays out of the way of typing.
-    if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins: TouchArea {
+    if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins
+        && Shell.popover != Popover.recording && (!root.busy || Shell.app-mode): TouchArea {
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
     }
     Plate { shape: root.sheet; background: Theme.surface-container; }
@@ -579,7 +585,7 @@ export component Popovers inherits Rectangle {
         contents-height: suggestions-body.height;
         suggestions-body := Suggestions { bare: true; leaving: !suggestions.open; width: root.bar-right - root.bar-left; }
     }
-    downloads := Presence { open: Shell.popover == Popover.downloads; }
+    downloads := Presence { open: Shell.app-mode && Shell.popover == Popover.downloads; }
     if downloads.live: Rising {
         open: downloads.open;
         t: downloads.t;
@@ -624,7 +630,7 @@ export component Popovers inherits Rectangle {
         contents-height: site-body.height;
         site-body := SitePanel { bare: true; leaving: !site.open; height: self.preferred-height; }
     }
-    media := Presence { open: Shell.popover == Popover.media; }
+    media := Presence { open: Shell.app-mode && Shell.popover == Popover.media; }
     if media.live: Rising {
         open: media.open;
         t: media.t;

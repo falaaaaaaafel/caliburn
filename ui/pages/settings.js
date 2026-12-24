@@ -87,11 +87,11 @@ function appearance() {
       data.accents.map((hex) => h("button", { class: "swatch", type: "button", "aria-label": hex, "aria-pressed": String(hex.toUpperCase() === accent), style: `background:${hex}`, onclick: () => attempt(() => recolor(hex)) })),
       h("input", { type: "color", value: a.accent_hex.toLowerCase(), "aria-label": "Own colour", title: "Own colour", onchange: (e) => attempt(() => recolor(e.target.value)) }))),
     row("Page zoom", "For sites without their own zoom.", choose("Page zoom", data.zooms.map((z) => [z, Math.round(z * 100) + "%"]), a.default_zoom, (v) => change({ appearance: { default_zoom: Number(v) } }))),
-    row("Glass", "The address bar and its panels. Automatic uses less of it on battery and without a graphics card.", choose("Glass", [["auto", "Automatic"], ["full", "Everything"], ["simple", "Blur only"], ["off", "No glass"]], a.glass, (v) => change({ appearance: { glass: v } }))),
-    flag("appearance", "animations", "Animations", "Panels grow out of the address bar, and pages out of their cards."),
-    row("Tabs", "All of them are always a click away as cards. A strip or a list keeps them in sight as well.", choose("Tabs", [["cards", "As cards only"], ["top", "Strip at the top"], ["side", "List at the side"]], a.tab_layout, (v) => change({ appearance: { tab_layout: v } }))),
+    row("Glass", "The island, the address bar and their panels. Automatic uses less of it on battery and without a graphics card.", choose("Glass", [["auto", "Automatic"], ["full", "Everything"], ["simple", "Blur only"], ["off", "No glass"]], a.glass, (v) => change({ appearance: { glass: v } }))),
+    flag("appearance", "animations", "Animations", "Panels grow out of the island and the address bar, and pages out of their cards."),
+    row("Tabs", "Click the tab in front to see all of them as cards.", choose("Tabs", [["island", "Island at the top"], ["side", "List at the side"]], a.tab_layout, (v) => change({ appearance: { tab_layout: v } }))),
     flag("appearance", "compact_tabs", "Compact tabs"),
-    flag("appearance", "system_title_bar", "System title bar", "Use the window system's title bar instead of the buttons in the tab bar."));
+    flag("appearance", "system_title_bar", "System title bar", "Use the window system's title bar instead of buttons beside the island."));
 }
 
 async function recolor(hex) {

@@ -257,7 +257,15 @@ impl App {
                             }
                         }
                     }
-                    if allowed { callback.cont(wanted.0) } else { callback.cancel() }
+                    let page = app.views().into_iter().chain(app.popup.borrow().clone()).find(|v| v.id == view);
+                    match page.filter(|_| allowed) {
+                        Some(page) => {
+                            page.let_record(wanted, &host);
+                            callback.cont(wanted.0);
+                        }
+                        // Nobody could tell that a page without a tab records.
+                        None => callback.cancel(),
+                    }
                 });
             }
             Question::Login { host, realm, callback } => {

@@ -24,7 +24,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from harness import LOOPBACK, Caliburn, pages as page_processes, serve, wait
 
-HOSTS = ["stranger.example", "tracker.example", "plain.example", "impostor.example"]
+HOSTS = ["stranger.example", "tracker.example", "plain.example", "impostor.example", "paypa1.example"]
 HTTPS, IMPOSTOR, HTTP = 8943, 8944, 8931
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -109,6 +109,8 @@ def main():
     (tools / "xdg-open").write_text(f'#!/bin/sh\necho "$1" >> "{started_program}"\n')
     (tools / "xdg-open").chmod(0o755)
     caliburn.environment["PATH"] = f"{tools}:{caliburn.environment['PATH']}"
+    # A moving picture in place of a real camera.
+    caliburn.environment["CALIBURN_TEST_CAMERA"] = "1"
     goto, shot = caliburn.open, lambda name: caliburn.shot(options.screenshots, name)
 
     results = []
@@ -116,6 +118,18 @@ def main():
     def check(name, passed, detail=""):
         results.append({"name": name, "passed": bool(passed), "detail": str(detail)})
         print(("ok      " if passed else "FAILED  ") + name + (f"  ({detail!r:.300})" if not passed else ""), flush=True)
+
+    def sign():
+        """Where the green light is that says "a page uses the camera": the middle of its colour near the
+        upper edge of the window, or None."""
+        dots = [at for at, (r, g, b) in caliburn.picture(60) if abs(r - 52) + abs(g - 199) + abs(b - 89) < 40]
+        return (sum(x for x, _ in dots) // len(dots), sum(y for _, y in dots) // len(dots)) if len(dots) > 30 else None
+
+    def heard(what, seconds):
+        """Whether a page says this from now on."""
+        with lock:
+            reports.pop(what, None)
+        return wait(lambda: what in reports, seconds)
 
     try:
         started = time.monotonic()
@@ -144,6 +158,58 @@ def main():
         caliburn.press("Return")
         calm = wait(started_program.exists, 5)
 
+        goto(f"https://stranger.example:{HTTPS}/bait.html")
+        wait(lambda: "bait at stranger.example" in reports, 15)
+        caliburn.click(700, 600)
+        caliburn.press("s", times=3, every=0.1)
+        typing_works = wait(lambda: "typed at stranger.example" in reports, 5)
+        goto(f"https://paypa1.example:{HTTPS}/bait.html")
+        fake_open = wait(lambda: "bait at paypa1.example" in reports, 15)
+        time.sleep(1)
+        caliburn.click(700, 600)
+        caliburn.press("s", times=5, every=0.1)
+        fake_heard = wait(lambda: "typed at paypa1.example" in reports, 2)
+        shot("fake")
+        caliburn.press("Return")
+        time.sleep(1)
+        fake_stays = heard("alive at paypa1.example", 2)
+
+        # Last, for it leaves full screen and other traces behind.
+        goto(f"https://stranger.example:{HTTPS}/spy.html")
+        wait(lambda: "spy: ready" in reports, 15)
+        before = sign()
+        caliburn.click(680, 400)
+        time.sleep(1.5)
+        caliburn.press("Return")
+        sees = wait(lambda: "spy: sees" in reports, 10)
+        time.sleep(1)
+        shown = sign()
+        shot("spy")
+        caliburn.click(680, 400)
+        covers = wait(lambda: "spy: full screen" in reports, 5)
+        time.sleep(1.5)
+        covered = sign()
+        shot("spy-full-screen")
+        goto(f"https://stranger.example:{HTTPS}/leave.html")
+        time.sleep(2)
+        elsewhere = sign() if heard("spy: sees", 5) else "stopped by itself"
+        shot("spy-elsewhere")
+        if isinstance(elsewhere, tuple):
+            caliburn.click(*elsewhere)
+            time.sleep(1)
+            shot("spy-panel")
+            # In the panel the light is at the left, and "Stop" below it.
+            if panel := sign():
+                caliburn.click(panel[0] + 70, panel[1] + 49)
+            time.sleep(1)
+        still_sees, after = heard("spy: sees", 2), sign()
+        shot("spy-stopped")
+        # Back to its tab: there it starts again, and has to ask.
+        caliburn.press("ctrl+shift+Tab")
+        again = wait(lambda: "spy: again" in reports, 10)
+        sees_again = heard("spy: sees", 2)
+        shot("spy-again")
+
         page, own = reports[f"stranger.example:{HTTPS}"], reports.get(f"localhost:{HTTP}", {})
         check("an unknown site runs without the compiler", page["speed"] * 5 < own.get("speed", 0), f"{page['speed']} against {own.get('speed')} steps/ms")
         check("an unknown site has no WebAssembly", page["wasm"] == "undefined", page["wasm"])
@@ -168,13 +234,21 @@ def main():
         check("a page cannot steal a yes from a key that is being hammered", asked and not hasty, f"asked: {asked}, said yes: {hasty}")
         check("a calm yes still counts", calm, started_program.read_text() if calm else "nothing was started")
 
+        check("nothing typed reaches a site with a false name", typing_works and fake_open and not fake_heard, f"typing works: {typing_works}, open: {fake_open}, heard: {fake_heard}")
+        check("Enter leaves a site with a false name", not fake_stays)
+        check("a page that uses the camera is shown as such", sees and not before and shown, f"sees: {sees}, sign before: {before}, then: {shown}")
+        check("a page cannot cover the camera sign in full screen", covers and covered, f"full screen: {covers}, sign: {covered}")
+        check("a page cannot hide the camera sign behind another tab", isinstance(elsewhere, tuple), elsewhere)
+        check("Stop ends the camera, whatever the page does", not still_sees and not after, f"sees: {still_sees}, sign: {after}")
+        check("a page that was stopped has to ask again", again and not sees_again, f"tried: {again}, sees: {sees_again}")
+
         pages = page_processes(alive)
         filtered = lambda pid: "Seccomp:\t2" in alive[pid][1]
         spaces = lambda pid: len(re.search(r"NSpid:(.*)", alive[pid][1])[1].split())  # one number per nested process table
         check("every site has a process of its own", len(pages) >= 3, lines)
         check("no page process without a system call filter", pages and all(map(filtered, pages)), pages)
         check("no page process sees other programs", pages and all(spaces(pid) > 1 for pid in pages), [spaces(p) for p in pages])
-        network = [pid for pid, line in lines.items() if "NetworkService" in line]
+        network = [pid for pid, line in lines.items() if "network.mojom.NetworkService" in line]
         check("the network process has a system call filter", network and all(map(filtered, network)), [lines[p] for p in network])
         if options.screenshots:
             (options.screenshots / "processes.txt").write_text("".join(f"{pid} {line[:160]}\n{status}\n" for pid, (line, status) in alive.items()))

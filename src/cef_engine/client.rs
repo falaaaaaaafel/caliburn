@@ -85,6 +85,8 @@ pub enum EngineEvent {
     InstallScript { url: String },
     OpenExternal { view: ViewId, url: String },
     DownloadsChanged,
+    /// The page began or stopped to use the camera, the microphone or the screen.
+    Recording { view: ViewId },
     Ime { view: ViewId, x: i32, y: i32, width: i32, height: i32 },
     /// Another `caliburn` was started for this profile.
     Relaunched { args: Vec<String>, app: Option<String> },
@@ -116,6 +118,7 @@ impl EngineEvent {
             | Self::Ask { view, .. }
             | Self::Unask { view }
             | Self::PopupBlocked { view, .. }
+            | Self::Recording { view }
             | Self::OpenExternal { view, .. }
             | Self::Ime { view, .. } => Some(*view),
             Self::Popup { opener, .. } | Self::OpenTab { opener, .. } => Some(*opener),
@@ -343,7 +346,8 @@ wrap_display_handler! {
         }
 
         fn on_media_access_change(&self, _browser: Option<&mut Browser>, has_video_access: i32, has_audio_access: i32) {
-            self.view.records.store(has_video_access == 1 || has_audio_access == 1, Ordering::Relaxed);
+            self.view.recording_changed(has_video_access == 1, has_audio_access == 1);
+            emit(EngineEvent::Recording { view: self.view.id });
         }
 
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
@@ -899,7 +903,10 @@ wrap_permission_handler! {
                 return 1;
             }
             match services::get().sites.media_choice(&origin, wanted) {
-                Some(true) => callback.cont(requested_permissions),
+                Some(true) => {
+                    self.view.let_record(wanted, &services::host_of(&origin));
+                    callback.cont(requested_permissions);
+                }
                 Some(false) => callback.cancel(),
                 None => emit(EngineEvent::Ask {
                     view: self.view.id,

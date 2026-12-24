@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::client::{EngineEvent, CaliburnClient};
 use super::surface::Surface;
 use super::{FRAME_RATE, cdp, emit, hardware_usable, history, on_ui};
+use crate::sites::Recording;
 
 pub type ViewId = u32;
 
@@ -67,8 +68,10 @@ pub struct Inner {
     pub touched: Mutex<Option<Instant>>,
     /// The downloads that Chromium runs for this page, by its own numbers. They end with the page.
     pub downloading: Mutex<HashSet<u32>>,
-    /// The page has the camera, the microphone or the screen.
-    pub records: AtomicBool,
+    /// What the page records right now, as the bits of `Recording`. Written by Chromium's report alone.
+    pub records: AtomicU32,
+    /// What it was allowed to record since it last recorded nothing, and which hosts were.
+    pub may_record: Mutex<(u32, HashSet<String>)>,
     /// The page took the last drag position as a target.
     pub drag_accepted: AtomicBool,
     width: AtomicI32,
@@ -133,7 +136,8 @@ impl View {
             left_down: AtomicBool::new(false),
             touched: Mutex::default(),
             downloading: Mutex::default(),
-            records: AtomicBool::new(false),
+            records: AtomicU32::new(0),
+            may_record: Mutex::default(),
             drag_accepted: AtomicBool::new(false),
             width: AtomicI32::new(geometry.width.max(1)),
             height: AtomicI32::new(geometry.height.max(1)),
@@ -381,6 +385,25 @@ impl View {
     /// Close if the page agrees; it may ask first (`beforeunload`).
     pub fn request_close(&self) {
         self.with_host(|_, host| host.close_browser(0));
+    }
+
+    /// The page may record this from now on.
+    pub fn let_record(&self, what: Recording, host: &str) {
+        let mut allowed = lock(&self.may_record);
+        allowed.0 |= what.0;
+        allowed.1.insert(host.to_string());
+    }
+
+    /// Chromium reports what is being recorded, but not whether a picture is the camera's or the
+    /// screen's. That is known from what was allowed; whatever is unclear is shown, not left out.
+    pub fn recording_changed(&self, picture: bool, sound: bool) {
+        let mut allowed = lock(&self.may_record);
+        if !picture && !sound {
+            *allowed = Default::default();
+        }
+        let now = Recording::seen(Recording(allowed.0), picture, sound);
+        drop(allowed);
+        self.records.store(now.0, Ordering::Relaxed);
     }
 
     /// Did the user just click or type in this page? As long as Chromium itself counts it.

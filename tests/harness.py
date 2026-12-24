@@ -85,6 +85,11 @@ class Caliburn:
             folder.mkdir(parents=True, exist_ok=True)
             subprocess.run(["import", "-window", "root", str(folder / f"{name}.png")], env=self.environment)
 
+    def picture(self, height):
+        """The uppermost rows of the screen: ((x, y), (red, green, blue)) for every pixel."""
+        raw = subprocess.run(["import", "-window", "root", "-crop", f"1366x{height}+0+0", "-depth", "8", "rgb:-"], env=self.environment, check=True, capture_output=True).stdout
+        return [((at // 3 % 1366, at // 3 // 1366), tuple(raw[at : at + 3])) for at in range(0, len(raw), 3)]
+
     def last_words(self):
         self.log.seek(0)
         return self.log.read()[-3000:]

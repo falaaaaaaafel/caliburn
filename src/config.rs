@@ -42,17 +42,22 @@ pub enum ThemeMode {
     Light,
 }
 
-/// Where the open tabs are, apart from the view with all of them as cards.
+/// Where the open tabs are, apart from the view with all of them as cards. Earlier versions also had
+/// a strip and nothing at all; those settings now mean the island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", from = "String")]
 pub enum TabLayout {
-    /// Nowhere else: the page has all the room.
+    /// In the glass at the top of the window.
     #[default]
-    Cards,
-    /// In a strip at the top.
-    Top,
-    /// In a panel at the side.
+    Island,
+    /// In a panel at the side; the island only tells what is going on.
     Side,
+}
+
+impl From<String> for TabLayout {
+    fn from(name: String) -> Self {
+        if name == "side" { Self::Side } else { Self::Island }
+    }
 }
 
 /// What the address bar and its panels are made of.
@@ -206,7 +211,7 @@ impl Default for Appearance {
             newtab_shortcut_rows: 1,
             newtab_weather_enabled: false,
             newtab_weather_city: weather_city_default(),
-            tab_layout: TabLayout::Cards,
+            tab_layout: TabLayout::Island,
             vertical_tabs_width: 260,
             system_title_bar: false,
             glass: GlassMode::Auto,
@@ -491,6 +496,16 @@ mod tests {
         assert_eq!(Config::from_json(&c.to_json()), c);
         assert_eq!(Config::from_json("{nonsense"), Config::default());
         assert_eq!(Config::from_json("{}"), Config::default());
+    }
+
+    #[test]
+    fn earlier_places_of_the_tabs_lead_to_the_island() {
+        let layout = |name: &str| Config::from_json(&format!(r#"{{"appearance":{{"tab_layout":"{name}"}},"general":{{"homepage_url":"a.test"}}}}"#));
+        for (name, expected) in [("cards", TabLayout::Island), ("top", TabLayout::Island), ("island", TabLayout::Island), ("side", TabLayout::Side)] {
+            let c = layout(name);
+            assert_eq!((c.appearance.tab_layout, c.general.homepage_url.as_str()), (expected, "a.test"), "{name}");
+            assert_eq!(Config::from_json(&c.to_json()), c);
+        }
     }
 
     #[test]

@@ -21,3 +21,22 @@ pub const WELL_KNOWN: &[&str] = &[
     // Shops
     "amazon.com", "tokopedia.com", "shopee.co.id", "ebay.com", "aliexpress.com",
 ];
+
+/// Sites that others like to pass themselves off as, because there is money or an account behind them.
+/// They are only compared with (see `lookalike`); being here gives a site nothing.
+pub const OFTEN_FAKED: &[&str] = &[
+    // Payment and money
+    "paypal.com", "paypal.me", "stripe.com", "wise.com", "revolut.com", "visa.com", "mastercard.com", "americanexpress.com", "westernunion.com", "klarna.com",
+    "binance.com", "coinbase.com", "kraken.com", "metamask.io", "blockchain.com", "indodax.com", "tokocrypto.com", "pintu.co.id",
+    // Banks
+    "klikbca.com", "bca.co.id", "bankmandiri.co.id", "bri.co.id", "bni.co.id", "btn.co.id", "bankbsi.co.id", "cimbniaga.co.id", "permatabank.com", "danamon.co.id",
+    "jago.com", "seabank.co.id", "chase.com", "bankofamerica.com", "wellsfargo.com", "citibank.com", "capitalone.com", "hsbc.com", "barclays.co.uk", "santander.com",
+    // Wallets, shops, transport
+    "dana.id", "ovo.id", "gopay.co.id", "gojek.com", "grab.com", "linkaja.id", "shopee.com", "lazada.co.id", "bukalapak.com", "traveloka.com", "tiket.com",
+    "booking.com", "airbnb.com", "walmart.com",
+    // Post and offices
+    "dhl.com", "fedex.com", "ups.com", "usps.com", "jne.co.id", "posindonesia.co.id", "pajak.go.id", "bpjsketenagakerjaan.go.id",
+    // Accounts
+    "yahoo.com", "adobe.com", "docusign.com", "okta.com", "lastpass.com", "bitwarden.com", "1password.com", "steamcommunity.com", "steampowered.com", "roblox.com",
+    "epicgames.com", "playstation.com", "xbox.com", "snapchat.com", "wordpress.com", "cloudflare.com", "godaddy.com",
+];

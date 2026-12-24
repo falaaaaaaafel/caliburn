@@ -19,6 +19,7 @@ pub mod file_drag;
 mod glass;
 mod hid;
 mod input;
+mod island;
 pub mod internal;
 mod logins;
 mod menus;
@@ -560,7 +561,6 @@ impl App {
 
         let shell = self.shell();
         shell.set_vertical(config.appearance.tab_layout == TabLayout::Side);
-        shell.set_strip(config.appearance.tab_layout == TabLayout::Top);
         shell.set_compact(config.appearance.compact_tabs);
         shell.set_csd(!config.appearance.system_title_bar);
         self.ui.global::<Theme>().set_still(!config.appearance.animations);
@@ -1012,6 +1012,8 @@ impl App {
         let rows = self.tab_rows(&filter);
         let strip = self.strip.borrow();
         shell.set_tab_count(strip.tabs.len() as i32);
+        let seats = strip.seats(self.neighbours_at_rest());
+        shell.set_unseated(strip.tabs.len().saturating_sub(seats.len()) as i32);
         let infos = strip
             .tabs
             .iter()
@@ -1031,13 +1033,21 @@ impl App {
             })
             .collect();
         drop(strip);
-        let rows = tab_rows::keep_leaving(&self.rows, rows, &self.leaving.borrow());
+        let mut rows = tab_rows::keep_leaving(&self.rows, rows, &self.leaving.borrow());
+        for row in &mut rows {
+            row.seat = seats.iter().position(|id| *id == row.id && row.kind == 0 && !row.closing).map_or(-1, |at| at as i32);
+        }
+        if let Some(front) = rows.iter().find(|r| r.active).filter(|r| shell.get_front() != **r) {
+            shell.set_front(front.clone());
+        }
+        shell.set_group_rows(rows.iter().filter(|r| r.kind == 1).count() as i32);
         shell.set_pinned_count(rows.iter().filter(|r| r.pinned && !r.closing).count() as i32);
         shell.set_closing_tabs(rows.iter().filter(|r| r.closing).count() as i32);
         tab_rows::update(&self.rows, rows);
         if self.cards.is_open() {
             self.deal_cards();
         }
+        self.sync_recordings();
         if !self.is_app() {
             self.services.extensions.set_tabs(infos);
         }
@@ -1081,6 +1091,7 @@ impl App {
             shell.set_web(web);
             shell.set_secure(url.starts_with("https://") && certificate == Some(true) && !refused);
             shell.set_insecure(url.starts_with("http://") && !crate::sites::is_this_computer(&services::host_of(url)) || refused);
+            shell.set_refused(refused);
             shell.set_can_back(tab.back);
             shell.set_can_forward(tab.forward);
             shell.set_loading(tab.loading);
@@ -1103,6 +1114,7 @@ impl App {
             }
         }
         drop(strip);
+        self.sync_alarm();
         update_model(&self.panes, panes);
         shell.set_focused_pane(focused);
         let title = self.window_title();
@@ -1131,6 +1143,9 @@ impl App {
     fn refresh_downloads(&self) {
         let (running, progress, speed) = self.services.downloads.summary();
         let shell = self.shell();
+        if running == 0 && shell.get_downloads_active() > 0 {
+            self.download_ended();
+        }
         shell.set_downloads_active(running as i32);
         shell.set_downloads_progress(progress);
         shell.set_downloads_speed(if speed > 0 { format!("{}/s", crate::downloads::bytes(speed)) } else { String::new() }.into());

@@ -8,7 +8,7 @@ use std::ffi::{CStr, c_void};
 use glow::HasContext;
 use slint::Image;
 
-use super::{Detail, Page, Scene, Stage, luminance};
+use super::{Detail, Page, Palette, Part, Scene, Seen, Stage};
 use crate::cef_engine::surface::Frame;
 
 /// Shapes closer than about half of this flow into each other.
@@ -42,6 +42,14 @@ pub struct Painter {
     down: Program,
     up: Program,
     glass: Program,
+    layers: [Layers; 2],
+    /// A page, very small, to read its colours from.
+    small: Option<Target>,
+}
+
+/// What one piece of glass is made of.
+#[derive(Default)]
+struct Layers {
     /// The page behind the stage, then half, a quarter … of its size.
     levels: Vec<Option<Target>>,
     /// The way back up from the smallest.
@@ -157,7 +165,7 @@ impl Painter {
             let glass = Program::new(
                 &gl,
                 include_str!("glass.frag"),
-                &["sharp", "soft", "pad", "behind", "shapes", "radii", "scale", "merge", "dark", "surface", "veil", "lens"],
+                &["sharp", "soft", "pad", "behind", "shapes", "radii", "scale", "merge", "dark", "surface", "veil", "lens", "tint", "tinted", "hold", "thick"],
             )?;
             drop(kept);
             Ok(Self {
@@ -169,16 +177,47 @@ impl Painter {
                 down,
                 up,
                 glass,
-                levels: Vec::new(),
-                softer: Vec::new(),
-                picture: None,
+                layers: Default::default(),
+                small: None,
             })
         }
     }
 
-    /// The picture, and how bright the page behind it is if `measure`.
-    pub fn draw(&mut self, scene: &Scene, stage: Stage, pages: &[&Page], measure: bool) -> Option<(Image, Option<f32>)> {
-        let Self { gl, corners, layout, copy, down, up, glass, levels, softer, picture, .. } = self;
+    /// The colours of a page.
+    pub fn palette(&mut self, page: &Page) -> Option<Palette> {
+        let Self { gl, corners, layout, copy, small, .. } = self;
+        let Frame::Texture { id, height, .. } = page.frame else { return None };
+        // The lowest rows are the page's upper edge.
+        const SIDE: i32 = 32;
+        const EDGE: i32 = 4;
+        let mut pixels = vec![0u8; (SIDE * SIDE * 4) as usize];
+        // SAFETY: as in `draw`.
+        unsafe {
+            let _kept = Kept::new(gl);
+            if layout.is_some() {
+                gl.bind_vertex_array(*layout);
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(*corners));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            let target = ready(gl, small, SIDE, SIDE)?;
+            begin(gl, target, copy);
+            gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(id)));
+            for (from, rows, part) in [(0, EDGE, 6.0 / height.max(6) as f32), (EDGE, SIDE - EDGE, 1.0)] {
+                gl.uniform_4_f32(copy.get("source"), 0.0, 0.0, 1.0, part);
+                gl.uniform_4_f32(copy.get("place"), 0.0, from as f32, SIDE as f32, rows as f32);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+            gl.read_pixels(0, 0, SIDE, SIDE, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+        }
+        let (edge, page) = pixels.as_chunks::<4>().0.split_at((SIDE * EDGE) as usize);
+        Some(Palette::of(edge, page))
+    }
+
+    /// The picture, and what the page behind it looks like if `measure`.
+    pub fn draw(&mut self, part: Part, scene: &Scene, stage: Stage, pages: &[&Page], measure: bool) -> Option<(Image, Option<Seen>)> {
+        let Self { gl, corners, layout, copy, down, up, glass, layers, .. } = self;
+        let Layers { levels, softer, picture } = &mut layers[part as usize];
         // More pixels per centimetre need one more step for the same blur.
         let steps = if scene.scale >= 1.75 { 4 } else { 3 };
         levels.resize_with(steps + 1, || None);
@@ -218,7 +257,7 @@ impl Painter {
                 let to = ready(gl, &mut after[0], (from.width / 2).max(1), (from.height / 2).max(1))?;
                 pass(gl, down, from, to, SPREAD);
             }
-            let brightness = measure.then(|| levels[steps].as_ref().map(|smallest| average(gl, smallest, scene, stage))).flatten().flatten();
+            let seen = measure.then(|| levels[steps].as_ref().map(|smallest| look(gl, smallest, scene, stage))).flatten().flatten();
             for step in (0..steps - 1).rev() {
                 let size = levels[step + 1].as_ref().map(|t| (t.width, t.height))?;
                 let (finer, coarser) = softer.split_at_mut(step + 1);
@@ -252,13 +291,18 @@ impl Painter {
             gl.uniform_1_f32(glass.get("dark"), scene.dark);
             gl.uniform_3_f32(glass.get("surface"), r, g, b);
             gl.uniform_1_f32(glass.get("veil"), scene.veil);
+            let [r, g, b] = scene.tint;
+            gl.uniform_3_f32(glass.get("tint"), r, g, b);
+            gl.uniform_1_f32(glass.get("tinted"), scene.tinted);
+            gl.uniform_1_f32(glass.get("hold"), scene.hold);
+            gl.uniform_1_f32(glass.get("thick"), scene.thick);
             gl.uniform_1_f32(glass.get("lens"), if scene.detail == Detail::Full { 1.0 } else { 0.0 });
             gl.uniform_4_f32(glass.get("place"), 0.0, 0.0, stage.width as f32, stage.height as f32);
             gl.uniform_4_f32(glass.get("source"), 0.0, 0.0, 1.0, 1.0);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
 
             let image = slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(target.texture.0, (stage.width as u32, stage.height as u32).into()).build();
-            Some((image, brightness))
+            Some((image, seen))
         }
     }
 }
@@ -268,7 +312,8 @@ impl Drop for Painter {
         let gl = &self.gl;
         // SAFETY: dropped in `Glass::tear_down`, with the context current for the last time.
         unsafe {
-            for target in self.levels.iter_mut().chain(&mut self.softer).chain([&mut self.picture]).filter_map(Option::take) {
+            let layers = self.layers.iter_mut().flat_map(|l| l.levels.iter_mut().chain(&mut l.softer).chain([&mut l.picture]));
+            for target in layers.chain([&mut self.small]).filter_map(Option::take) {
                 gl.delete_framebuffer(target.framebuffer);
                 gl.delete_texture(target.texture);
             }
@@ -339,8 +384,8 @@ unsafe fn pass(gl: &glow::Context, program: &Program, from: &Target, to: &Target
     }
 }
 
-/// How bright the page is behind the shapes that carry text without a tint of their own.
-unsafe fn average(gl: &glow::Context, smallest: &Target, scene: &Scene, stage: Stage) -> Option<f32> {
+/// The page behind the shapes that carry text without a tint of their own.
+unsafe fn look(gl: &glow::Context, smallest: &Target, scene: &Scene, stage: Stage) -> Option<Seen> {
     let (width, height) = (smallest.width, smallest.height);
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     // SAFETY: the buffer has room for every pixel asked for.
@@ -349,14 +394,10 @@ unsafe fn average(gl: &glow::Context, smallest: &Target, scene: &Scene, stage: S
         gl.read_pixels(0, 0, width, height, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
     }
     let cell = ((stage.width + 2 * PAD) as f32 / width as f32, (stage.height + 2 * PAD) as f32 / height as f32);
-    let (mut sum, mut count) = (0.0, 0);
-    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-        let x = (index as i32 % width) as f32 * cell.0 + (stage.x - PAD) as f32 + cell.0 / 2.0;
-        let y = (index as i32 / width) as f32 * cell.1 + (stage.y - PAD) as f32 + cell.1 / 2.0;
-        if scene.shapes[..3].iter().any(|s| s.is_there() && x >= s.x && x <= s.x + s.width && y >= s.y && y <= s.y + s.height) {
-            sum += luminance(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2])) / 255.0;
-            count += 1;
-        }
-    }
-    (count > 0).then_some(sum / count as f32)
+    let behind = pixels.as_chunks::<4>().0.iter().enumerate().filter(|(index, _)| {
+        let x = (*index as i32 % width) as f32 * cell.0 + (stage.x - PAD) as f32 + cell.0 / 2.0;
+        let y = (*index as i32 / width) as f32 * cell.1 + (stage.y - PAD) as f32 + cell.1 / 2.0;
+        scene.shapes[..3].iter().any(|s| s.is_there() && x >= s.x && x <= s.x + s.width && y >= s.y && y <= s.y + s.height)
+    });
+    Seen::of(behind.map(|(_, p)| [p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0)))
 }

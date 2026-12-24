@@ -75,7 +75,7 @@ jobs:
 
       - name: Attack Caliburn
         run: |
-          echo "127.0.0.1 stranger.example tracker.example plain.example impostor.example" | sudo tee -a /etc/hosts
+          echo "127.0.0.1 stranger.example tracker.example plain.example impostor.example paypa1.example" | sudo tee -a /etc/hosts
           tests/attacks/run.py target/release/caliburn --json attacks.json --screenshots shots/attacks
 
       # Tells something even if an attack got through.

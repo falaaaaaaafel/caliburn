@@ -82,6 +82,8 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.13", features = ["xfixes"] }
 # Which part of a host name belongs to one owner.
 psl = "2"
+# Reads names that are written in other alphabets, as the url crate does.
+idna = "1"
 futures-util = { version = "0.3.34", default-features = false }
 
 [dev-dependencies]

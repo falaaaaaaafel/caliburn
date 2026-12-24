@@ -861,6 +861,7 @@ dependencies = [
  "futures-util",
  "glow 0.17.0",
  "hmac 0.12.1",
+ "idna",
  "image",
  "khronos-egl",
  "libc",

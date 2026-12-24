@@ -239,6 +239,16 @@ impl Database {
         Ok(())
     }
 
+    /// Forget every visit to a host. It then is no longer suggested, either.
+    pub fn forget_host(&self, host: &str) -> Result<()> {
+        let mut statement = self.conn.prepare("SELECT id, url FROM history WHERE instr(url, ?1) > 0")?;
+        let rows = statement.query_map(params![host], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        for (id, _) in rows.iter().filter(|(_, url)| crate::services::host_of(url) == host) {
+            self.delete_history(*id)?;
+        }
+        Ok(())
+    }
+
     /// Delete history visited at or after `since` (unix seconds; 0 = everything).
     pub fn clear_history(&self, since: i64) -> Result<usize> {
         Ok(self.conn.execute("DELETE FROM history WHERE last_visited_at >= ?1", params![since])?)
@@ -556,6 +566,18 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_is_forgotten_whole_and_alone() {
+        let db = Database::open_in_memory().unwrap();
+        for url in ["https://fake.example/", "http://fake.example:81/a?b", "https://example.com/?from=fake.example", "https://not.fake.example/"] {
+            db.record_visit(url, "").unwrap();
+        }
+        db.forget_host("fake.example").unwrap();
+        let mut left: Vec<String> = db.list_history("", 9).unwrap().into_iter().map(|h| h.url).collect();
+        left.sort();
+        assert_eq!(left, ["https://example.com/?from=fake.example", "https://not.fake.example/"]);
+    }
 
     #[test]
     fn history_upsert_and_search() {

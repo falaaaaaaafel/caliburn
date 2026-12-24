@@ -12,12 +12,14 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 **Safety**
 
-- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 23 checks pass.
+- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 30 checks pass.
 - **A yes cannot be stolen.** A question from a page takes a yes only after half a second of calm, so a page that makes you hammer on Enter or click twice gains nothing.
 - **No sandbox, no browser.** Where the system does not allow Chromium's sandbox, Caliburn explains how to allow it and does not start. There is no switch to go on without it.
 - **Encryption, or your permission.** Every public site is asked for https. If that fails, Caliburn stops and asks; it never falls back in silence. Your answer counts for that site until you close the browser.
 - **Unknown sites run with less.** Until you bookmark a site, save a login there or say that you trust it, its JavaScript runs without the just-in-time compiler, the part of Chromium that attackers use most. It also may not ask for things like notifications, MIDI or your fonts. Large well-known sites run at full speed from the start.
+- **Whoever watches you is seen.** While a page uses the camera, the microphone or the screen, a light hangs beside the island: while you read, in full screen, in another tab. No page and no setting can hide it. Click it to see which site it is, and to stop it; then the page ends, and has to ask again.
 - **Screen recording is asked for separately**, every time, and never remembered along with the camera or microphone.
+- **A false name is called out.** `paypa1.com`, `paypal.com.example.net`, a Cyrillic letter in between: if an address looks like a site you know but is not, the island says so, and nothing you type reaches the page until you have answered. This happens on your computer; no address is sent to anybody. It reads names only: a copy of a bank under a name of its own is not found yet.
 - **Extensions do not exist until you add one.** Chromium's interface for loading them is closed until then. A new version that wants to do more has to ask you again.
 - **A vault that is never left open.** Logins are sealed with AES-256-GCM. The key lives in your keyring or behind a master password (Argon2id); without either, nothing is saved.
 - **No code from outside.** Caliburn runs no program and no script that it downloaded on its own. The filter lists it updates contain rules only. The one exception is Widevine, the module for protected video: if no copy is installed, Chromium itself fetches the signed one from Google.
@@ -27,17 +29,22 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 **Liquid Glass**
 
 - The address bar is a drop of glass at the bottom that floats over the live page: it blurs and bends what is behind it, shrinks while you read, and turns bright or dark with the page.
-- Menus and panels grow out of the bar's buttons, and every move can be interrupted half way.
+- The tabs are a second drop at the top, an island in the colour of the page. The strip behind it takes the colour of the page's upper edge, as if the page went on.
+- Words on the glass stay readable over any page: it measures what is behind it, and gets thicker where that is not enough.
+- Menus and panels grow out of the island and the bar, and every move can be interrupted half way.
 - It costs nothing while nothing moves. On battery or without a graphics card the glass gets simpler by itself; both the glass and the animations can be turned off.
 - Where a page needs its lower edge, such as the text field of a chat, the page ends above the bar.
 
 **Tabs**
 
-- All tabs lie side by side as cards. The page you are on shrinks into its card, and the card you choose grows into the page; you can turn round half way.
-- Drag a card to move it, type to search, or use the arrow keys. `Ctrl+Shift+A` or the number in the bar opens the cards.
+- At rest, the island shows the tab you are on and its neighbours. Under the pointer it opens to all of them; while you read it shrinks to a small drop and leaves the window to the page.
+- It also tells what is going on. Music and downloads live in it, and open into their panels. If there are two things to tell, a second drop comes off the first.
+- Click the tab you are on, or pull the island down with two fingers, and all tabs lie side by side as cards. The page you are on shrinks into its card, and the card you choose grows into the page; you can turn round half way.
+- Drag a card to move it, type to search, or use the arrow keys. `Ctrl+Shift+A` opens the cards, too.
+- `F6` takes the keyboard from the page to the address and to the island, `Shift+F6` the other way round. In the island the arrows change tabs, and Tab goes on to the signs and buttons.
 - Two fingers to the side on the address bar turn to the tab beside this one. A new tab rises from below, a closed one falls away.
 - A sleeping tab keeps a small picture of itself, so its card is never empty. The pictures stay in memory and are gone when you close Caliburn. The page with your passwords never gets one.
-- If you like a strip at the top or a list at the side better, choose it in the settings.
+- If you like a list at the side better, choose it in the settings.
 
 **2 GB of memory**
 
@@ -65,7 +72,7 @@ The pages are made up, but as heavy as real ones. They come from the same comput
 
 ## Planned
 
-Spaces with separate logins, a home screen with widgets, encrypted DNS, phishing protection that works on your computer alone, a bank mode, and Tor spaces.
+Spaces with separate logins, a home screen with widgets, encrypted DNS, more phishing protection that works on your computer alone, a bank mode, and Tor spaces.
 
 ## Build
 

@@ -153,6 +153,7 @@ impl App {
             EngineEvent::OpenTab { opener, url, foreground } => self.open_tab_from(opener, &url, foreground),
             EngineEvent::InstallScript { url } => self.install_script(&url),
             EngineEvent::OpenExternal { view, url } => self.ask_external(view, &url),
+            EngineEvent::Recording { .. } => self.sync_recordings(),
             EngineEvent::Ime { view, x, y, width, height } => {
                 if self.keyboard_view().is_some_and(|v| v.id == view) {
                     self.place_input_method(x, y, width, height);
@@ -206,8 +207,11 @@ impl App {
         let mut loading = false;
         let icon = self.icon_of(url);
         let mut plan = IconPlan::Keep;
+        let host = services::host_of(url);
+        let imitates = self.services.sites.imitated(&host).filter(|_| is_web(url)).map(|real| (host, real));
         let Some(id) = self.tab_of(view, |t| {
             before = std::mem::replace(&mut t.url, url.to_string());
+            t.imitates = imitates;
             loading = t.loading;
             // The icon only changes with the origin; a single-page app keeps its own.
             plan = icon_plan(&before, url, icon.is_some());

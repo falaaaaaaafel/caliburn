@@ -23,6 +23,8 @@ pub const COOKIES: &str = "cookies";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const LOCATION: &str = "location";
 pub const JAVASCRIPT: &str = "javascript";
+/// "yes" = the user knows this site, although its name looks like another one's.
+pub const GENUINE: &str = "genuine";
 /// "allow" = always at full speed, "block" = always strict; nothing = Caliburn decides.
 pub const TRUST: &str = "trust";
 pub const NO_PASSWORDS: &str = "never_save_passwords";
@@ -61,6 +63,29 @@ impl Recording {
     /// on it changes, and so does what a page may see of it. The same goes for bits this version does not know.
     pub fn can_be_remembered(self) -> bool {
         self.0 != 0 && self.0 & !0b11 == 0
+    }
+
+    /// What is being recorded, if there is a picture, a sound or both, and `allowed` was allowed.
+    pub fn seen(allowed: Self, picture: bool, sound: bool) -> Self {
+        let part = |on: bool, bits: u32, otherwise: u32| match allowed.0 & bits {
+            _ if !on => 0,
+            0 => otherwise,
+            known => known,
+        };
+        Self(part(picture, 0b1010, 0b0010) | part(sound, 0b0101, 0b0001))
+    }
+
+    /// The same in a sentence.
+    pub fn sentence(self) -> String {
+        let used: Vec<&str> = [(self.camera(), "the camera"), (self.microphone(), "the microphone"), (self.screen(), "your screen"), (self.sound(), "this computer's sound")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+        match used.split_last() {
+            None => String::new(),
+            Some((one, [])) => format!("Uses {one}"),
+            Some((last, others)) => format!("Uses {} and {last}", others.join(", ")),
+        }
     }
 }
 
@@ -286,6 +311,28 @@ impl Sites {
         (!answers.is_empty() && answers.iter().all(|a| a.as_deref() == Some("allow"))).then_some(true)
     }
 
+    /// The site the user knows that this host could be mistaken for.
+    pub fn imitated(&self, host: &str) -> Option<String> {
+        let site = site_of(host);
+        if host.is_empty() || is_this_computer(host) || self.get(&site, GENUINE).is_some() {
+            return None;
+        }
+        let known = self.trusted.lock().unwrap_or_else(|e| e.into_inner());
+        let known = known.iter().filter_map(|address| address.strip_prefix("https://").map(|a| a.trim_end_matches('/')));
+        crate::lookalike::imitated(host, known.chain(crate::well_known::OFTEN_FAKED.iter().copied())).map(str::to_string)
+    }
+
+    /// These hosts must ask again before they record.
+    pub fn ask_again(&self, hosts: &HashSet<String>) {
+        for host in hosts {
+            for key in [CAMERA, MICROPHONE] {
+                if self.get(host, key).as_deref() == Some("allow") {
+                    self.set(host, key, None);
+                }
+            }
+        }
+    }
+
     pub fn zoom(&self, url: &str, default: f64) -> f64 {
         self.get(&host_of(url), ZOOM).and_then(|z| z.parse().ok()).filter(|z| (0.25..=5.0).contains(z)).unwrap_or(default)
     }
@@ -335,6 +382,18 @@ fn plain(url: &str) -> Plain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_is_never_left_unnamed() {
+        let seen = |allowed, picture, sound| Recording::seen(Recording(allowed), picture, sound);
+        assert_eq!(seen(0b11, true, true).sentence(), "Uses the camera and the microphone");
+        assert_eq!(seen(0b11, false, true).sentence(), "Uses the microphone");
+        assert_eq!(seen(0b1100, true, true).sentence(), "Uses your screen and this computer's sound");
+        assert_eq!(seen(0b1111, true, true).sentence(), "Uses the camera, the microphone, your screen and this computer's sound");
+        // Chromium reports a picture or a sound that nobody remembers having allowed: it is shown all the same.
+        assert!(seen(0, true, false).camera() && seen(0, false, true).microphone() && seen(0b1000, true, true).microphone());
+        assert_eq!(seen(0b1111, false, false).sentence(), "");
+    }
 
     #[test]
     fn no_public_site_opens_without_encryption_unasked() {

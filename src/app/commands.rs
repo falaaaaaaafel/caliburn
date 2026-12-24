@@ -71,8 +71,8 @@ impl App {
             "copy-url" => crate::system::clipboard::copy_text(&self.active_url()),
             "close-tab" => self.close_tab(self.active_id()),
             "reopen-tab" => self.reopen_closed(),
-            "next-tab" => self.select_neighbour(1),
-            "previous-tab" => self.select_neighbour(-1),
+            "next-tab" => self.look_around(1),
+            "previous-tab" => self.look_around(-1),
             "mute-tab" => self.tab_command("mute", self.active_id()),
             "quit" => self.quit(),
             "window-close" => self.quit(),
@@ -106,6 +106,25 @@ impl App {
                     self.sync_page();
                 }
                 self.ui.invoke_focus_omnibox();
+            }
+            // The keyboard goes round: the page, the address, the island.
+            "next-part" | "previous-part" => {
+                let step = if name == "next-part" { 1 } else { 2 };
+                let usable = |part| match part {
+                    1 => !self.is_app(),
+                    2 => self.ui.get_tabs_reachable(),
+                    _ => true,
+                };
+                let mut part = if self.ui.get_page_focused() { 0 } else if self.ui.get_tabs_focused() { 2 } else { 1 };
+                part = (part + step) % 3;
+                while !usable(part) {
+                    part = (part + step) % 3;
+                }
+                match part {
+                    0 => self.ui.invoke_focus_page(),
+                    1 => self.command("focus-omnibox"),
+                    _ => self.ui.invoke_focus_tabs(),
+                }
             }
             "omnibox-left" => {
                 if self.shell().get_popover() == Popover::Suggestions {
@@ -181,6 +200,7 @@ impl App {
                 }
             }
             "media" => drop(self.toggle_popover(Popover::Media)),
+            "recording" => drop(self.toggle_popover(Popover::Recording)),
             "extensions-list" => drop(self.toggle_popover(Popover::Extensions)),
             "profiles" => {
                 if self.toggle_popover(Popover::Profiles) {
@@ -343,6 +363,8 @@ impl App {
         let downloads = &self.services.downloads;
         match name {
             "open-background" => self.open_tab(id, false),
+            "recording-stop" => self.stop_recording(number as u32),
+            "recording-tab" => self.show_recording(number as u32),
             "hid-forget" => self.hid_forget(id),
             "bookmark-menu" => self.open_bookmark_menu(number),
             "context" => self.run_context(id),

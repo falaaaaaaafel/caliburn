@@ -60,6 +60,9 @@ pub struct Tab {
     pub login_user: String,
     /// Asked to close; waiting for the page's answer.
     pub closing: bool,
+    /// The host of the page, if it resembles the known site beside it and the user has not said that
+    /// it is right.
+    pub imitates: Option<(String, String)>,
     /// What the page looked like when it was last in front.
     pub picture: Option<super::cards::Picture>,
 }
@@ -112,6 +115,7 @@ impl Tab {
             status: String::new(),
             login_user: String::new(),
             closing: false,
+            imitates: None,
             picture: None,
         }
     }
@@ -394,6 +398,16 @@ impl Strip {
         visible.get((at + step).rem_euclid(visible.len() as i32) as usize).copied()
     }
 
+    /// The tabs the island shows at rest: the one in front, then its nearest neighbours in their order.
+    pub fn seats(&self, neighbours: usize) -> Vec<TabId> {
+        let visible: Vec<TabId> = self.rows("").into_iter().filter_map(|r| if let Row::Tab(t) = r { Some(t) } else { None }).collect();
+        let Some(at) = visible.iter().position(|t| *t == self.active) else { return Vec::new() };
+        let count = (neighbours + 1).min(visible.len());
+        let from = at.saturating_sub(count / 2).min(visible.len() - count);
+        let others = visible[from..from + count].iter().copied().filter(|t| *t != self.active);
+        std::iter::once(self.active).chain(others).collect()
+    }
+
     pub fn save(&self) -> Session {
         let index = |id| self.index(id);
         Session {
@@ -482,6 +496,23 @@ mod tests {
         s.active = 3;
         assert_eq!(s.rows(""), [Row::Tab(1), Row::Group(g), Row::Tab(3), Row::Tab(4)]);
         assert_eq!(s.rows("T2"), [Row::Tab(2)]);
+    }
+
+    #[test]
+    fn the_island_shows_the_nearest_neighbours() {
+        let mut s = strip(9);
+        s.active = 5;
+        assert_eq!(s.seats(4), [5, 3, 4, 6, 7]);
+        s.active = 1;
+        assert_eq!(s.seats(4), [1, 2, 3, 4, 5]);
+        s.active = 9;
+        assert_eq!(s.seats(4), [9, 5, 6, 7, 8]);
+        assert_eq!(s.seats(0), [9]);
+        let mut s = strip(2);
+        s.active = 2;
+        assert_eq!(s.seats(4), [2, 1]);
+        s.active = 77;
+        assert!(s.seats(4).is_empty());
     }
 
     #[test]

@@ -43,6 +43,7 @@ component CaptionButton inherits Rectangle {
     in property <string> shape;
     in property <string> label;
     in property <bool> danger;
+    in property <color> ink;
     callback clicked();
     width: WindowChrome.button;
     height: WindowChrome.button;
@@ -57,7 +58,7 @@ component CaptionButton inherits Rectangle {
         transform-scale: ta.pressed ? 0.9 : ta.has-hover ? 1.04 : 1;
         animate transform-scale { duration: 140ms; easing: ease-out; }
         // At rest a faint disc, so the buttons read as buttons; the pointer brings the tone.
-        background: ta.has-hover || ta.pressed ? (root.danger ? Theme.error-container : Theme.secondary-container) : Theme.on-surface.with-alpha(0.06);
+        background: ta.has-hover || ta.pressed ? (root.danger ? Theme.error-container : Theme.secondary-container) : root.ink.with-alpha(0.07);
         animate background { duration: 140ms; easing: ease-out; }
         // The state layer of a press.
         Rectangle {
@@ -69,7 +70,7 @@ component CaptionButton inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             shape: root.shape;
-            tint: ta.has-hover || ta.pressed ? (root.danger ? Theme.on-error-container : Theme.on-secondary-container) : Theme.on-surface-variant;
+            tint: ta.has-hover || ta.pressed ? (root.danger ? Theme.on-error-container : Theme.on-secondary-container) : root.ink;
         }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -77,6 +78,8 @@ component CaptionButton inherits Rectangle {
 
 // Fills the right end of a bar; the bar keeps this much room free (`WindowChrome.width`).
 export component WindowControls inherits Rectangle {
+    // The colour of the signs on the bar behind them.
+    in property <color> ink: Theme.on-surface-variant;
     width: WindowChrome.shown ? WindowChrome.width : 0px;
     private property <length> step: WindowChrome.button + WindowChrome.spacing;
     private property <length> top: (self.height - WindowChrome.button) / 2;
@@ -85,6 +88,7 @@ export component WindowControls inherits Rectangle {
         y: root.top;
         shape: WindowChrome.minimize;
         label: "Minimise";
+        ink: root.ink;
         clicked => { Shell.command("window-minimize"); }
     }
     if WindowChrome.shown: CaptionButton {
@@ -92,6 +96,7 @@ export component WindowControls inherits Rectangle {
         y: root.top;
         shape: Shell.maximized ? WindowChrome.restore : WindowChrome.maximize;
         label: Shell.maximized ? "Restore" : "Maximise";
+        ink: root.ink;
         clicked => { Shell.command("window-maximize"); }
     }
     if WindowChrome.shown: CaptionButton {
@@ -99,6 +104,7 @@ export component WindowControls inherits Rectangle {
         y: root.top;
         shape: WindowChrome.close;
         label: "Close";
+        ink: root.ink;
         danger: true;
         clicked => { Shell.command("window-close"); }
     }

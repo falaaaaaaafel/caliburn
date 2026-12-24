@@ -1,7 +1,6 @@
 import { Spinner, ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, IconButton, TextField, Motion } from "theme.slint";
 import { Shell, TabRow } from "state.slint";
-import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
 
 export component SiteIcon inherits Rectangle {
     in property <image> icon;
@@ -30,19 +29,20 @@ export component SiteIcon inherits Rectangle {
     }
 }
 
-component TabIcon inherits Rectangle {
+export component TabIcon inherits Rectangle {
     in property <TabRow> tab;
+    in property <color> tint: Theme.on-surface-variant;
     width: 18px;
     height: 18px;
     if root.tab.loading: Spinner { width: 18px; height: 18px; indeterminate: true; }
-    if !root.tab.loading && root.tab.sleeping: Icon { icon: Icons.moon; size: 16px; }
+    if !root.tab.loading && root.tab.sleeping: Icon { icon: Icons.moon; size: 16px; tint: root.tint; }
     if !root.tab.loading && !root.tab.sleeping: SiteIcon { icon: root.tab.icon; has-icon: root.tab.has-icon; initial: root.tab.initial; internal: root.tab.internal; pending: root.tab.pending; }
 }
 
 // Where a row sits along its strip, and the stretch a dragged tab may move in.
-struct Place { index: int, at: length, size: length, lo: length, hi: length }
+export struct Place { index: int, at: length, size: length, lo: length, hi: length }
 
-// Drag to reorder, shared by both strips. Lengths run along the strip.
+// Drag to reorder, shared by the island and the list at the side. Lengths run along the strip.
 export global TabDrag {
     // 0 idle, 1 following the pointer, 2 gliding into the gap, 3 waiting for the new order.
     in-out property <int> phase;
@@ -98,8 +98,8 @@ export global TabDrag {
     public function finish() { self.phase = 0; }
 }
 
-// The drag's clocks; one in each strip.
-component DragClock inherits Rectangle {
+// The drag's clocks, once in the window.
+export component DragClock inherits Rectangle {
     width: 0px;
     height: 0px;
     Timer {
@@ -121,13 +121,17 @@ component DragClock inherits Rectangle {
 
 // One row of a strip. The row keeps its place in the layout; what it shows
 // slides: after the pointer if dragged, out of the way if passed.
-component DragSlot inherits Rectangle {
+export component DragSlot inherits Rectangle {
     in property <TabRow> tab;
     in property <int> index;
     in property <bool> vertical;
     // The strip's first and last position.
     in property <length> origin;
     in property <length> end;
+    // The dragged tab's own ground.
+    in property <color> lift: Theme.surface-container-high;
+    in property <color> lift-edge: Theme.primary.with-alpha(0.6);
+    in property <length> lift-round: Theme.shape-md;
     private property <length> at: vertical ? self.y : self.x;
     private property <length> size: vertical ? self.height : self.width;
     // Pinned tabs come first and are all one size.
@@ -206,11 +210,8 @@ component DragSlot inherits Rectangle {
         transform-scale: root.tab.closing ? 0.95 + 0.05 * root.shown : 1;
         // Lifts the dragged tab off the strip, and hides what it passes over.
         if root.dragged: Rectangle {
-            background: Theme.surface-container-high;
-            border-top-left-radius: Theme.shape-md;
-            border-top-right-radius: Theme.shape-md;
-            border-bottom-left-radius: root.vertical ? Theme.shape-md : 0px;
-            border-bottom-right-radius: root.vertical ? Theme.shape-md : 0px;
+            background: root.lift;
+            border-radius: root.lift-round;
             drop-shadow-blur: 10px;
             drop-shadow-offset-y: 2px;
             drop-shadow-color: #00000066;
@@ -218,22 +219,26 @@ component DragSlot inherits Rectangle {
         @children
         if root.dragged: Rectangle {
             border-width: 1px;
-            border-color: Theme.primary.with-alpha(0.6);
-            border-top-left-radius: Theme.shape-md;
-            border-top-right-radius: Theme.shape-md;
-            border-bottom-left-radius: root.vertical ? Theme.shape-md : 0px;
-            border-bottom-right-radius: root.vertical ? Theme.shape-md : 0px;
+            border-color: root.lift-edge;
+            border-radius: root.lift-round;
         }
     }
     // A tab on its way out takes no more clicks.
     if root.tab.closing: TouchArea { }
 }
 
-// Shared by both strips: select, middle-click close, context menu, drag to reorder.
-component TabTouch inherits TouchArea {
+// Shared by both: select, middle-click close, context menu, drag to reorder.
+export component TabTouch inherits TouchArea {
     in property <int> id;
     in property <Place> place;
     in property <bool> sideways: true;
+    in property <bool> movable: true;
+    // A double click pins the tab.
+    in property <bool> pins: true;
+    // This is the tab in front, and it was clicked once more.
+    in property <bool> front;
+    callback again();
+    private property <bool> was-front;
     private property <bool> armed;
     private property <int> pressed-id;
     // Where the press was, in the window: this area moves with the tab.
@@ -244,6 +249,7 @@ component TabTouch inherits TouchArea {
         if (!root.armed || root.id != root.pressed-id) { return; }
         if (TabDrag.phase == 0 && Shell.closing-tabs == 0 && abs(((root.sideways ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y) - root.pressed-at) / 1px) > 6) {
             TabDrag.begin(root.id, root.place);
+            root.was-front = false;
         }
         if (root.dragging) {
             TabDrag.offset = clamp((root.sideways ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y) - root.pressed-at, TabDrag.min-offset, TabDrag.max-offset);
@@ -255,7 +261,8 @@ component TabTouch inherits TouchArea {
             root.pressed-at = root.sideways ? self.absolute-position.x + self.mouse-x : self.absolute-position.y + self.mouse-y;
             root.pressed-id = root.id;
             // A filtered list is not the real order.
-            root.armed = !Shell.vertical || Shell.tab-filter == "";
+            root.armed = root.movable && (!Shell.vertical || Shell.tab-filter == "");
+            root.was-front = root.front;
             Shell.tab-command("select", root.id);
         }
         if (e.kind == PointerEventKind.up) {
@@ -273,161 +280,8 @@ component TabTouch inherits TouchArea {
             TabDrag.cancel();
         }
     }
-    double-clicked => { Shell.tab-command("pin", root.id); }
-}
-
-component TabChip inherits Rectangle {
-    in property <TabRow> tab;
-    in property <Place> place;
-
-    min-width: tab.pinned ? 44px : 72px;
-    preferred-width: tab.pinned ? 44px : 220px;
-    max-width: tab.pinned ? 44px : 240px;
-    horizontal-stretch: 1;
-    border-top-left-radius: Theme.shape-md;
-    border-top-right-radius: Theme.shape-md;
-    // The close button takes the pointer from the tab, so it counts as hovering too.
-    private property <bool> hovered: ta.has-hover || close-hovered;
-    private property <bool> close-hovered;
-    background: tab.active ? Theme.surface : hovered || tab.shown ? Theme.surface-container-high : Theme.surface-container-high.with-alpha(0);
-    animate background { duration: TabDrag.quiet ? 0ms : hovered ? Motion.fast : Motion.medium; easing: ease-out; }
-    clip: true;
-    accessible-role: AccessibleRole.tab;
-    accessible-label: tab.title;
-    accessible-action-default => { Shell.tab-command("select", root.tab.id); }
-
-    ta := TabTouch { id: root.tab.id; place: root.place; }
-
-    if root.tab.grouped: Rectangle {
-        y: parent.height - 3px;
-        height: 3px;
-        background: root.tab.group-color;
-    }
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: root.tab.pinned ? 12px : 4px;
-        spacing: 8px;
-        alignment: root.tab.pinned ? center : stretch;
-        TabIcon { y: (parent.height - self.height) / 2; tab: root.tab; opacity: root.tab.sleeping ? 0.6 : 1; }
-        if !root.tab.pinned: Text {
-            text: root.tab.title;
-            horizontal-stretch: 1;
-            min-width: 0px;
-            vertical-alignment: center;
-            overflow: elide;
-            font-size: Theme.label-lg;
-            font-weight: root.tab.active ? 600 : 400;
-            color: root.tab.active ? Theme.on-surface : Theme.on-surface-variant;
-            animate color { duration: TabDrag.quiet ? 0ms : Motion.medium; easing: ease-out; }
-        }
-        if !root.tab.pinned && (root.tab.audible || root.tab.muted): IconButton {
-            y: (parent.height - self.height) / 2;
-            size: 24px;
-            icon-size: 14px;
-            icon: root.tab.muted ? Icons.muted : Icons.volume;
-            tooltip: root.tab.muted ? "Unmute tab" : "Mute tab";
-            clicked => { Shell.tab-command("mute", root.tab.id); }
-        }
-        if !root.tab.pinned: IconButton {
-            y: (parent.height - self.height) / 2;
-            size: 26px;
-            icon-size: 14px;
-            icon: Icons.close;
-            tooltip: "Close tab (Ctrl+W)";
-            opacity: root.tab.active || root.hovered ? 1 : 0;
-            animate opacity { duration: TabDrag.quiet ? 0ms : Motion.fast; easing: ease-out; }
-            changed hovered => { root.close-hovered = self.hovered; }
-            clicked => { Shell.tab-command("close", root.tab.id); }
-        }
-    }
-    // Pinned tabs have no room for a button; show the state.
-    if root.tab.pinned && (root.tab.audible || root.tab.muted): Icon {
-        x: parent.width - 15px;
-        y: 3px;
-        size: 11px;
-        icon: root.tab.muted ? Icons.muted : Icons.volume;
-        tint: Theme.primary;
-    }
-}
-
-component GroupChip inherits Rectangle {
-    in property <TabRow> group;
-    width: label.preferred-width + 20px;
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.up) {
-                if (e.button == PointerEventButton.right) { Shell.tab-command("edit-group", root.group.id); }
-                if (e.button == PointerEventButton.left) { Shell.tab-command("toggle-group", root.group.id); }
-            }
-        }
-    }
-    accessible-role: button;
-    accessible-label: "Tab group " + group.title;
-    accessible-action-default => { Shell.tab-command("toggle-group", root.group.id); }
-    Rectangle {
-        height: 24px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 8px;
-        background: ta.has-hover ? root.group.group-color.brighter(0.1) : root.group.group-color;
-        animate background { duration: Motion.fast; easing: ease-out; }
-        label := Text {
-            width: parent.width;
-            height: parent.height;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            text: (root.group.title == "" ? "•" : root.group.title) + (root.group.collapsed ? "  " + root.group.count : "");
-            font-size: Theme.label-md;
-            font-weight: 700;
-            color: #ffffff;
-        }
-    }
-}
-
-export component TabStrip inherits Rectangle {
-    height: Shell.compact ? 38px : 44px;
-    // What one unpinned tab gets, and so what a new tab grows to. When space is
-    // short the layout hands the spare width to the tabs, from their 48px
-    // minimum, and to the spacer after them alike.
-    private property <int> flexible: max(0, Shell.tabs.length - Shell.closing-tabs - Shell.pinned-count);
-    // Room kept for the window's buttons, beyond the layout's own padding.
-    private property <length> controls: WindowChrome.shown ? WindowChrome.width - 8px : 0px;
-    private property <length> share: clamp((self.width - self.controls - 46px - (Shell.tabs.length + 1) * 2px - Shell.pinned-count * 44px + 48px) / (self.flexible + 1), 48px, 240px);
-    // Under the tabs: the empty part of the strip moves the window.
-    TitleDrag { }
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-top: Shell.compact ? 6px : 8px;
-        spacing: 2px;
-        for tab[index] in Shell.tabs: slot := DragSlot {
-            tab: tab;
-            index: index;
-            origin: 8px;
-            end: add.x - 2px;
-            z: self.dragged ? 1 : 0;
-            horizontal-stretch: tab.kind == 0 ? 1 : 0;
-            // While it opens or closes, a tab has exactly this width.
-            private property <length> moving: slot.presence * (tab.closing ? slot.last-size : tab.pinned ? 44px : root.share);
-            max-width: tab.kind == 1 ? group.width : !slot.settled ? moving : tab.pinned ? 44px : 240px;
-            min-width: tab.kind == 1 ? group.width : !slot.settled ? moving : tab.pinned ? 44px : 48px;
-            if tab.kind == 0: TabChip { width: parent.width; height: parent.height; tab: tab; place: slot.place; }
-            group := GroupChip { visible: tab.kind == 1; height: parent.height; group: tab; }
-        }
-        add := IconButton {
-            y: 1px;
-            size: 30px;
-            icon-size: 18px;
-            icon: Icons.add;
-            tooltip: "New tab (Ctrl+T)";
-            clicked => { Shell.command("new-tab"); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        Rectangle { width: root.controls; }
-    }
-    WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
-    DragClock { }
+    clicked => { if (root.was-front) { root.again(); } }
+    double-clicked => { if (root.pins) { Shell.tab-command("pin", root.id); } }
 }
 
 component SideTab inherits Rectangle {

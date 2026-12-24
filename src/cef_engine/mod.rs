@@ -125,6 +125,11 @@ fn switches(launch: &Launch) -> Switches {
     if !launch.hardware {
         list.push(("disable-gpu", None));
     }
+    // For the tests: pages get a moving picture and a beep in place of the real camera and microphone.
+    // It gives a page nothing; the user is asked, and the sign is shown, as always.
+    if std::env::var_os("CALIBURN_TEST_CAMERA").is_some() {
+        list.push(("use-fake-device-for-media-stream", None));
+    }
     let render_node = if x11
         && std::env::var_os("DRI_PRIME").is_none() && std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_none()
         && matches!(std::env::var("LIBVA_DRIVER_NAME").as_deref(), Err(std::env::VarError::NotPresent) | Ok("nvidia" | "iHD"))

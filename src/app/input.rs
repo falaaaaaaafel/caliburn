@@ -59,7 +59,8 @@ fn shortcut(event: &KeyEvent, m: ModifiersState) -> Option<&'static str> {
             (NamedKey::F3, false, true, false) => "find-previous",
             (NamedKey::F5, false, false, false) => "reload",
             (NamedKey::F5, true, _, false) | (NamedKey::F5, false, true, false) => "reload-hard",
-            (NamedKey::F6, false, false, false) => "focus-omnibox",
+            (NamedKey::F6, false, false, false) => "next-part",
+            (NamedKey::F6, false, true, false) => "previous-part",
             (NamedKey::F11, false, false, false) => "fullscreen",
             (NamedKey::F12, false, false, false) => "devtools",
             (NamedKey::ArrowLeft, false, false, true) => "back",
@@ -183,6 +184,7 @@ impl App {
             windows::on_window(id, move |app| app.drop_bookmark(i64::from(bookmark), slot.max(0) as usize));
         });
         shell.on_prompt_answer(move |yes| windows::on_window(id, move |app| app.prompt_answered(yes)));
+        shell.on_alarm_answer(move |leave| windows::on_window(id, move |app| app.alarm_answered(leave)));
         shell.on_install_answer(move |yes| windows::on_window(id, move |app| app.install_answer(yes)));
         shell.on_hid_answer(move |yes| windows::on_window(id, move |app| app.hid_answer(yes)));
         shell.on_hid_copy(move |text| windows::on_window(id, move |app| app.hid_copy(&text)));
@@ -227,8 +229,19 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(f64::from(self.ui.window().scale_factor()));
                 self.input.borrow_mut().window_pointer = (at.x, at.y);
+                let shell = self.shell();
+                // Every change draws the window anew, so not while the pointer is over the page.
+                let low = if shell.get_popover() == Popover::None && !shell.get_alarm().visible { 64.0 } else { f32::MAX };
+                if at.y < low || shell.get_pointer_y() < low {
+                    shell.set_pointer_x(at.x);
+                    shell.set_pointer_y(at.y);
+                }
             }
-            WindowEvent::MouseWheel { delta, .. } => self.input.borrow_mut().notched = matches!(delta, MouseScrollDelta::LineDelta(..)),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notched = matches!(delta, MouseScrollDelta::LineDelta(..));
+                self.input.borrow_mut().notched = notched;
+                self.shell().set_notched(notched);
+            }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => return self.key(event),
             WindowEvent::Ime(event) if self.page_has_keyboard() => return self.compose(event),
             _ => {}
@@ -237,7 +250,8 @@ impl App {
     }
 
     fn page_has_keyboard(&self) -> bool {
-        self.ui.get_page_focused() && !self.modal()
+        // Nothing that is typed reaches a page that may be a fake before the user has said what it is.
+        self.ui.get_page_focused() && !self.modal() && !self.shell().get_alarm().visible
     }
 
     fn key(&self, event: &KeyEvent) -> EventResult {
@@ -319,6 +333,10 @@ impl App {
             self.ui.window().with_winit_window(|w| w.set_ime_allowed(true));
         }
         self.give_focus();
+        // Neither a click nor a page takes the keyboard away from an open warning.
+        if self.ui.get_page_focused() && self.shell().get_alarm().visible {
+            later(Duration::ZERO, |app| app.ui.invoke_focus_tabs());
+        }
     }
 
     pub(super) fn place_input_method(&self, x: i32, y: i32, width: i32, height: i32) {

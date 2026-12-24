@@ -8,6 +8,7 @@ mod downloads;
 mod extensions;
 mod hid;
 mod importer;
+mod lookalike;
 mod media;
 mod palette;
 mod profiles;

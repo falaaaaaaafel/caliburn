@@ -50,42 +50,6 @@ component ExtensionIcon inherits Rectangle {
     }
 }
 
-// Opens all tabs as cards, and says how many there are.
-component TabsButton inherits Rectangle {
-    width: 38px;
-    height: 38px;
-    accessible-role: button;
-    accessible-label: "All tabs, " + Shell.tab-count + " open (Ctrl+Shift+A)";
-    accessible-action-default => { Shell.command("cards"); }
-    // Another tab: the square gives a little.
-    private property <int> count: Shell.tab-count;
-    private property <float> pop: 0;
-    animate pop { duration: Motion.pop; easing: Motion.springy; }
-    changed count => { self.pop = self.pop > 0.5 ? 0 : 1; }
-    Rectangle {
-        border-radius: 19px;
-        background: Glass.ink.with-alpha(ta.pressed ? Theme.press-opacity : ta.has-hover ? Theme.hover-opacity : 0);
-        animate background { duration: Motion.fast; easing: ease-out; }
-    }
-    Rectangle {
-        width: 20px;
-        height: 20px;
-        border-radius: 6.5px;
-        border-width: 1.8px;
-        border-color: Glass.ink;
-        transform-scale: (ta.pressed ? 0.9 : 1) * (1 + 0.8 * root.pop * (1 - root.pop));
-        Text {
-            text: Shell.tab-count > 99 ? "∞" : Shell.tab-count;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            font-size: Shell.tab-count > 9 ? 10px : 11.5px;
-            font-weight: 700;
-            color: Glass.ink;
-        }
-    }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("cards"); } }
-}
-
 export component Bar inherits Rectangle {
     // 0 while the page has the whole screen.
     in property <float> presence: 1;
@@ -165,8 +129,11 @@ export component Bar inherits Rectangle {
 
     private property <float> dark: (Glass.on && !Shell.cards ? Glass.dark-behind : Theme.dark) ? 1 : 0;
     animate dark { duration: Motion.medium; easing: ease-in-out; }
-    init => { Glass.dark = self.dark; }
     changed dark => { Glass.dark = self.dark; }
+    private property <float> hold: Shell.cards ? 0 : Glass.hold-needed;
+    animate hold { duration: Motion.slow; easing: ease-in-out; }
+    changed hold => { Glass.hold = self.hold; }
+    init => { Glass.dark = self.dark; Glass.hold = self.hold; }
 
     Plate { shape: root.nav; }
     Plate { shape: root.tools; }
@@ -476,12 +443,6 @@ export component Bar inherits Rectangle {
                     if extension.pinned: ExtensionIcon { extension: extension; }
                 }
                 if Shell.extensions.length > 0: GlassButton { icon: Icons.extension; tooltip: "Extensions"; selected: Shell.popover == Popover.extensions; clicked => { Shell.command("extensions-list"); } }
-                if Shell.media.length > 0: GlassButton { icon: Icons.music; tooltip: "Media"; selected: Shell.popover == Popover.media; clicked => { Shell.command("media"); } }
-                if Shell.downloads-active > 0 || Shell.popover == Popover.downloads: Rectangle {
-                    width: 38px;
-                    GlassButton { icon: Icons.download; tooltip: "Downloads (Ctrl+J)"; selected: Shell.popover == Popover.downloads; clicked => { Shell.command("downloads"); } }
-                    if Shell.downloads-active > 0: LinearProgress { x: 8px; y: 33px; width: 22px; height: 3px; progress: Shell.downloads-progress; }
-                }
                 // How much was blocked on this page; the panel has the switch.
                 if Shell.web && root.span >= 560px: Rectangle {
                     width: Shell.blocked > 0 ? count.preferred-width + 38px : 38px;
@@ -506,7 +467,6 @@ export component Bar inherits Rectangle {
                     }
                     shield-ta := TouchArea { mouse-cursor: pointer; clicked => { Glass.site-side = 1; Shell.command("site-info"); } }
                 }
-                TabsButton { }
                 GlassButton {
                     icon: Icons.more;
                     tooltip: "Menu";

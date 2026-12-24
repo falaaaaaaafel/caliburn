@@ -1,0 +1,785 @@
+// The island: the tabs in one capsule of glass at the top of the window. At rest it shows the tab in
+// front and its neighbours. It widens to all tabs under the pointer, shrinks to a drop while the page
+// scrolls, turns into the panel of what is going on, and lets a second drop go when there are two
+// things to show. All of these are one shape on its way from one to the next; it may turn round at
+// any time.
+//
+// What a page does with the camera, the microphone or the screen is always shown, whatever else is.
+
+import { Theme, Icons, Icon, IconButton, FilledButton, TextButton, Motion, Presence } from "theme.slint";
+import { Shell, Popover, TabRow, RecordingRow } from "state.slint";
+import { TabIcon, TabDrag, TabTouch, DragSlot, DragClock, Place } from "tabs.slint";
+import { Downloads, MediaHub } from "popovers.slint";
+import { Glass, IslandGlass, GlassShape, Plate } from "glass.slint";
+
+global Look {
+    // The strip is 40px high; the island has the same room above and below, and a little more.
+    out property <length> top: 5px;
+    out property <length> height: 32px;
+    out property <length> drop: 28px;
+    // Widths of a pinned tab, a group's label and a button at the end, with the gap after them.
+    out property <length> pin: 46px;
+    out property <length> group: 78px;
+    out property <length> slot: 30px;
+    out property <length> gap: 2px;
+    // Between the island and its second drop: just more than what makes them flow into each other.
+    out property <length> apart: 8px;
+}
+
+// What the second drop and the small signs in the island stand for.
+enum Sign { none, music, download, recording, refused }
+
+component IslandButton inherits IconButton {
+    tint: IslandGlass.ink-soft;
+    layer: IslandGlass.ink;
+    selected-fill: IslandGlass.layer;
+    selected-tint: IslandGlass.ink;
+    size: 28px;
+    icon-size: 17px;
+}
+
+// Four bars that move while something plays. They move in steps, and not at all with simple glass:
+// every step is a frame for the whole window.
+component Wave inherits Rectangle {
+    private property <bool> playing: Shell.media.length > 0 && Shell.media[0].playing;
+    private property <int> beat;
+    width: 18px;
+    height: 16px;
+    Timer { interval: 180ms; running: root.playing && Glass.lively && !Theme.still; triggered => { root.beat = mod(root.beat + 1, 12); } }
+    for phase[i] in [0, 5, 2, 8]: Rectangle {
+        x: 1px + i * 4.5px;
+        width: 2.6px;
+        height: !root.playing ? 4px : 5px + abs(mod(root.beat + phase, 12) - 6) * 1.7px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 1.3px;
+        background: IslandGlass.ink;
+    }
+}
+
+// How far the running downloads are; a check when they are done.
+component Ring inherits Rectangle {
+    private property <float> t: clamp(Shell.downloads-progress, 0.02, 0.9999);
+    private property <bool> done: Shell.downloads-active == 0;
+    width: 18px;
+    height: 18px;
+    if root.done: Icon { icon: Icons.check; size: 17px; tint: IslandGlass.ink; }
+    if !root.done: Rectangle { border-radius: 9px; border-width: 2.4px; border-color: IslandGlass.ink.with-alpha(0.22); }
+    if !root.done: Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        stroke: IslandGlass.ink;
+        stroke-width: 2.4px;
+        stroke-line-cap: round;
+        fill: transparent;
+        MoveTo { x: 9; y: 1.2; }
+        ArcTo {
+            radius-x: 7.8;
+            radius-y: 7.8;
+            large-arc: root.t > 0.5;
+            sweep: true;
+            x: 9 + 7.8 * sin(root.t * 360deg);
+            y: 9 - 7.8 * cos(root.t * 360deg);
+        }
+    }
+}
+
+// The colour is not the only thing that tells them apart: the label and the panel say it in words.
+component Lamp inherits Rectangle {
+    in property <int> kind;
+    width: 11px;
+    height: 11px;
+    border-radius: 5.5px;
+    background: root.kind == 1 ? #ff9f0a : root.kind == 3 ? #ff453a : #34c759;
+    border-width: 1px;
+    border-color: #00000030;
+}
+
+component SignButton inherits Rectangle {
+    in property <Sign> sign;
+    // The keyboard is on it.
+    in property <bool> ring;
+    callback clicked();
+    private property <string> says: sign == Sign.music ? (Shell.media.length == 0 ? "Media" : "Playing: " + Shell.media[0].title)
+        : sign == Sign.download ? (Shell.downloads-active == 0 ? "Download finished" : "Downloading, " + round(Shell.downloads-progress * 100) + " percent")
+        : sign == Sign.refused ? "This site's certificate is not trusted"
+        : Shell.recordings.length == 0 ? "" : Shell.recordings[0].site + ": " + Shell.recordings[0].what;
+    accessible-role: button;
+    accessible-label: root.says;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        width: min(parent.width, 28px);
+        height: self.width;
+        border-radius: self.width / 2;
+        background: IslandGlass.ink.with-alpha(ta.pressed ? Theme.press-opacity : ta.has-hover ? Theme.hover-opacity : 0);
+        border-width: root.ring ? 2px : 0px;
+        border-color: IslandGlass.ink;
+        animate background { duration: Motion.fast; easing: ease-out; }
+    }
+    if root.sign == Sign.music: Wave { }
+    if root.sign == Sign.download: Ring { }
+    if root.sign == Sign.refused: Icon { icon: Icons.warning; size: 17px; tint: #ff8d80.mix(#b3261e, IslandGlass.dark); }
+    if root.sign == Sign.recording: Lamp { kind: Shell.recordings.length == 0 ? 2 : Shell.recordings[0].kind; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A tab, from its icon alone to the whole of it.
+component IslandTab inherits Rectangle {
+    in property <TabRow> tab;
+    in property <Place> place;
+    // How open the island is, and how much of the title is to be seen.
+    in property <float> open;
+    in property <float> words;
+    in property <length> pad;
+    in property <bool> movable;
+    // The pointer is on it.
+    in property <bool> hover;
+    private property <bool> sounds: tab.audible || tab.muted;
+    private property <float> closes: !tab.pinned && root.movable && (tab.active || root.hover) ? 1 : 0;
+    animate closes { duration: TabDrag.quiet ? 0ms : Motion.fast; easing: ease-out; }
+    accessible-role: AccessibleRole.tab;
+    accessible-label: tab.title;
+    accessible-action-default => { if (root.tab.active) { Shell.command("cards"); } else { Shell.tab-command("select", root.tab.id); } }
+
+    Rectangle {
+        border-radius: 13px;
+        background: IslandGlass.ink.with-alpha(root.tab.active ? 0 : root.hover ? 0.10 : root.tab.shown ? 0.07 : 0);
+        animate background { duration: TabDrag.quiet ? 0ms : Motion.fast; easing: ease-out; }
+    }
+    ta := TabTouch {
+        id: root.tab.id;
+        place: root.place;
+        front: root.tab.active;
+        movable: root.movable;
+        pins: false;
+        again => { Shell.command("cards"); }
+        TabIcon {
+            x: Glass.mix(root.pad, root.tab.pinned ? (root.width - self.width) / 2 : root.pad, root.open);
+            y: (parent.height - self.height) / 2;
+            tab: root.tab;
+            tint: IslandGlass.ink-soft;
+            opacity: root.tab.sleeping ? 0.75 : 1;
+        }
+        Text {
+            private property <length> after: 8px + root.open * ((root.tab.pinned ? 0px : root.closes * 20px) + (root.sounds && !root.tab.pinned ? 20px : 0px));
+            visible: root.words > 0.01 && self.width > 4px && !(root.tab.pinned && root.open > 0.5);
+            opacity: root.words;
+            x: root.pad + 26px;
+            width: max(0px, root.width - self.x - self.after);
+            height: parent.height;
+            text: root.tab.title;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.tab.active ? IslandGlass.ink : IslandGlass.ink-soft;
+        }
+        if root.sounds && root.open > 0.5 && !root.tab.pinned: IslandButton {
+            x: root.width - self.width - 3px - root.closes * 20px;
+            y: (parent.height - self.height) / 2;
+            size: 22px;
+            icon-size: 14px;
+            opacity: root.open * 2 - 1;
+            icon: root.tab.muted ? Icons.muted : Icons.volume;
+            tooltip: root.tab.muted ? "Unmute tab" : "Mute tab";
+            clicked => { Shell.tab-command("mute", root.tab.id); }
+        }
+        if root.closes > 0: IslandButton {
+            x: root.width - self.width - 3px;
+            y: (parent.height - self.height) / 2;
+            size: 22px;
+            icon-size: 14px;
+            opacity: root.closes * root.open;
+            icon: Icons.close;
+            tooltip: "Close tab (Ctrl+W)";
+            clicked => { Shell.tab-command("close", root.tab.id); }
+        }
+    }
+    // Pinned tabs have no room for a button; show the state.
+    if root.tab.pinned && root.sounds && root.open > 0.5: Icon {
+        x: parent.width - 14px;
+        y: 1px;
+        size: 11px;
+        icon: root.tab.muted ? Icons.muted : Icons.volume;
+        tint: IslandGlass.ink;
+    }
+    if root.tab.grouped && root.open > 0.5: Rectangle {
+        x: 13px;
+        y: parent.height - 2px;
+        width: parent.width - 26px;
+        height: 2px;
+        border-radius: 1px;
+        opacity: root.open * 2 - 1;
+        background: root.tab.group-color;
+    }
+}
+
+component IslandGroup inherits Rectangle {
+    in property <TabRow> group;
+    accessible-role: button;
+    accessible-label: "Tab group " + group.title;
+    accessible-action-default => { Shell.tab-command("toggle-group", root.group.id); }
+    Rectangle {
+        y: 2px;
+        height: 22px;
+        border-radius: 11px;
+        background: ta.has-hover ? root.group.group-color.brighter(0.1) : root.group.group-color;
+        animate background { duration: Motion.fast; easing: ease-out; }
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            text: (root.group.collapsed ? root.group.count + "  " : "") + (root.group.title == "" ? "•" : root.group.title);
+            font-size: Theme.label-md;
+            font-weight: 700;
+            color: #ffffff;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up) {
+                if (e.button == PointerEventButton.right) { Shell.tab-command("edit-group", root.group.id); }
+                if (e.button == PointerEventButton.left) { Shell.tab-command("toggle-group", root.group.id); }
+            }
+        }
+    }
+}
+
+// What the island turns into. The contents wait at their place until the glass is there.
+component Panel inherits Rectangle {
+    in property <bool> open;
+    in property <float> t;
+    in property <length> contents-width;
+    in property <length> contents-height;
+    callback wants(length, length);
+    function tell() { if (root.open) { root.wants(root.contents-width, root.contents-height); } }
+    init => { root.tell(); }
+    changed open => { root.tell(); }
+    changed contents-width => { root.tell(); }
+    changed contents-height => { root.tell(); }
+    clip: true;
+    TouchArea { }
+    Flickable {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: root.contents-width;
+        content-width: self.width;
+        content-height: root.contents-height;
+        interactive: root.contents-height > self.height;
+        opacity: clamp(root.t * 1.6 - 0.6, 0, 1);
+        @children
+    }
+    if !root.open: TouchArea { }
+}
+
+component Recordings inherits VerticalLayout {
+    // The button the keyboard is on, two for each page; -1 for none.
+    in property <int> at;
+    padding: 16px;
+    spacing: 14px;
+    for row[i] in Shell.recordings: VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle { width: 11px; Lamp { kind: row.kind; } }
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: row.site; font-size: Theme.title-md; font-weight: 600; overflow: elide; min-width: 0px; color: Theme.on-surface; }
+                Text { text: row.what; font-size: Theme.label-md; wrap: word-wrap; color: Theme.on-surface-variant; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            FilledButton { horizontal-stretch: 1; text: "Stop"; ring: root.at == i * 2; clicked => { Shell.item("recording-stop", row.view); } }
+            if !row.here: TextButton { horizontal-stretch: 1; text: "Go to tab"; ring: root.at == i * 2 + 1; clicked => { Shell.item("recording-tab", row.view); } }
+        }
+    }
+}
+
+component Warning inherits VerticalLayout {
+    // The button the keyboard is on, or -1.
+    in property <int> at;
+    padding: 16px;
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle { width: 24px; Icon { y: 0px; size: 24px; icon: Icons.warning; tint: Theme.error; } }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: Shell.alarm.title; font-size: Theme.title-md; font-weight: 600; wrap: word-wrap; color: Theme.on-surface; }
+            Text { text: Shell.alarm.text; wrap: word-wrap; color: Theme.on-surface-variant; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        FilledButton { horizontal-stretch: 1; text: Shell.alarm.leave; ring: root.at == 0; clicked => { Shell.alarm-answer(true); } }
+        TextButton { text: Shell.alarm.stay; ring: root.at == 1; clicked => { Shell.alarm-answer(false); } }
+    }
+}
+
+export component Island inherits Rectangle {
+    // From the page, 0, to all tabs as cards, 1.
+    in property <float> cards;
+    // The strip is out of sight, so what is behind the island is the page itself.
+    in property <bool> over-page;
+    // Its glass, for src/app/glass.
+    out property <GlassShape> body: root.there <= 0.01 ? { } : { x: root.left, y: root.top, width: root.w, height: root.h, radius: root.r };
+    out property <GlassShape> drop: root.there <= 0.01 || root.split <= 0.01 ? { } : {
+        x: root.drop-x, y: root.drop-y, width: root.drop-size, height: root.drop-size, radius: root.drop-size / 2
+    };
+    // The page is to have the keyboard again.
+    callback done();
+    out property <bool> focused: keys.has-focus;
+    // There is something for the keyboard here.
+    out property <bool> reachable: root.is-there;
+    public function focus-tabs() {
+        root.at = 0;
+        root.ringed = !root.asks;
+        keys.focus();
+    }
+
+    // ---------------- What there is to show ----------------
+    private property <bool> records: Shell.recordings.length > 0;
+    private property <bool> plays: Shell.media.length > 0;
+    private property <bool> loads: Shell.downloads-active > 0 || Shell.download-done;
+    // Without tabs there is no island, but the sign that a page records is there all the same.
+    private property <bool> alone: (Shell.fullscreen || Shell.app-mode) && !Shell.cards;
+    private property <Sign> beside: root.records ? Sign.recording : root.plays && root.loads ? Sign.download : Sign.none;
+    private property <[Sign]> signs: Shell.refused
+        ? (root.plays && root.loads && root.records ? [Sign.refused, Sign.download, Sign.music] : root.plays ? [Sign.refused, Sign.music] : root.loads ? [Sign.refused, Sign.download] : [Sign.refused])
+        : (root.plays && root.loads && root.records ? [Sign.download, Sign.music] : root.plays ? [Sign.music] : root.loads ? [Sign.download] : []);
+    private property <length> signs-width: root.signs.length * Look.slot;
+
+    // ---------------- Which shape ----------------
+    private property <bool> asks: Shell.alarm.visible;
+    private property <bool> tells: Shell.popover == Popover.recording || (!Shell.app-mode && (Shell.popover == Popover.media || Shell.popover == Popover.downloads));
+    // The pointer is on it, and has been for a moment.
+    private property <bool> awake;
+    // A menu of one of its tabs is open.
+    private property <bool> held;
+    private property <bool> menu-open: Shell.popover == Popover.context || Shell.popover == Popover.group;
+    changed menu-open => { root.held = self.menu-open && root.awake; }
+    private property <bool> peeking;
+    private property <int> peeks: Shell.peeks;
+    changed peeks => { if (!Shell.vertical) { root.peeking = true; peek-rest.start(); peek-rest.restart(); } }
+    peek-rest := Timer { interval: 1100ms; running: false; triggered => { self.stop(); root.peeking = false; } }
+
+    private property <bool> is-panel: root.asks || (root.tells && !Shell.cards);
+    private property <bool> is-cards: Shell.cards && !root.asks;
+    private property <bool> is-open: !root.is-panel && !Shell.cards && !root.alone && !Shell.vertical
+        && (root.awake || root.held || root.peeking || keys.has-focus || TabDrag.phase != 0);
+    private property <bool> is-drop: !root.is-panel && !Shell.cards && !root.is-open && (Shell.small || root.alone);
+    private property <bool> is-there: !root.alone || root.asks || root.records;
+
+    // ---------------- Its size ----------------
+    private property <length> title-width: min(170px, ceil(title.preferred-width / 1px) * 1px + 1px);
+    title := Text { visible: false; text: Shell.front.title; font-size: 13px; font-weight: 500; }
+    // The tab in front at rest, and where the others begin.
+    private property <length> front-width: 43px + root.title-width;
+    private property <length> others: root.front-width + 10px;
+    private property <int> seated: Shell.vertical ? 0 : max(0, Shell.tab-count - Shell.unseated - 1);
+    private property <length> more-at: root.others + root.seated * 27px;
+    private property <length> rest-signs: root.more-at + (Shell.unseated > 0 ? 30px : 0px) + 2px;
+    private property <length> rest-width: root.rest-signs + (root.signs.length > 0 ? root.signs-width + 4px : 3px);
+
+    // Open: the buttons and signs, and the row of tabs beside them.
+    private property <length> widest: min(min(root.width * 0.76, 980px), root.width - 2 * (root.beside == Sign.none ? 130px : 172px));
+    private property <length> fixed: 12px + root.signs-width + 60px;
+    private property <int> titled: max(0, Shell.tabs.length - Shell.closing-tabs - Shell.pinned-count - Shell.group-rows);
+    private property <length> no-title: Shell.pinned-count * Look.pin + Shell.group-rows * Look.group;
+    private property <length> tab-goal: clamp((root.widest - root.fixed - root.no-title) / max(1, root.titled), 114px, 184px);
+    private property <length> tab-step: root.tab-goal;
+    animate tab-step { duration: Motion.glide; easing: Motion.calm; }
+    private property <length> row-goal: root.no-title + root.titled * root.tab-goal;
+    private property <length> open-width: min(root.widest, root.fixed + root.row-goal);
+    private property <length> view-goal: root.open-width - root.fixed + 5px;
+    private property <length> overflow: max(0px, root.row-goal + 8px - root.view-goal);
+
+    // Kept by the panel that is open.
+    private property <length> panel-width: 360px;
+    private property <length> panel-height: 120px;
+
+    private property <length> w: root.is-panel ? min(root.width - 24px, root.panel-width) : root.is-cards ? 132px
+        : root.is-open ? root.open-width : root.is-drop ? Look.drop : root.rest-width;
+    private property <length> h: root.is-panel ? min(root.height - 80px, root.panel-height) : root.is-drop ? Look.drop : Look.height;
+    private property <length> r: root.is-panel ? 24px : root.is-drop ? Look.drop / 2 : Look.height / 2;
+    private property <length> y-goal: root.is-drop ? (Shell.app-mode && !Shell.fullscreen ? 10px : 7px) : Look.top;
+    animate w, h, r, y-goal { duration: Motion.glide; easing: Motion.calm; }
+    private property <float> there: root.is-there ? 1 : 0;
+    private property <float> open: root.is-open ? 1 : 0;
+    private property <float> small: root.is-drop ? 1 : 0;
+    private property <float> split: root.beside != Sign.none && !root.alone && (!root.is-panel || (root.records && Shell.popover != Popover.recording)) ? 1 : 0;
+    animate there, open, small, split { duration: Motion.glide; easing: Motion.calm; }
+    private property <float> panel-t: root.is-panel ? 1 : 0;
+    private property <float> tabs-t: root.is-panel || root.is-cards || root.alone ? 0 : 1;
+    animate panel-t, tabs-t { duration: Motion.medium; easing: Motion.calm; }
+    private property <length> left: (root.width - root.w) / 2;
+    private property <length> top: root.y-goal - (1 - root.there) * 48px;
+
+    private property <length> drop-size: Glass.mix(4px, Glass.mix(Look.height, 22px, root.small), clamp(root.split, 0, 1));
+    private property <length> drop-x: root.left + root.w + Glass.mix(-24px, Look.apart, root.split);
+    private property <length> drop-y: root.top + Glass.mix(root.h / 2 - 2px, Glass.mix(0px, 3px, root.small), root.split);
+    // What the drop showed last, while it goes back.
+    private property <Sign> beside-now;
+    private property <Sign> beside-new: root.beside;
+    init => { root.beside-now = root.beside; IslandGlass.dark = root.dark; IslandGlass.hold = root.hold; IslandGlass.thick = root.thick; }
+    changed beside-new => { if (self.beside-new != Sign.none) { root.beside-now = self.beside-new; } }
+
+    // ---------------- Colours ----------------
+    private property <float> dark: (Glass.on && !root.is-panel && !Shell.cards ? IslandGlass.dark-behind : Theme.dark) ? 1 : 0;
+    animate dark { duration: Motion.slow; easing: ease-in-out; }
+    changed dark => { IslandGlass.dark = self.dark; }
+    // Over the page itself, whose text would shine through, the titles need more of a ground.
+    private property <float> hold: root.is-panel ? 0 : max(IslandGlass.hold-needed, root.is-open && root.over-page ? 0.45 : 0);
+    animate hold { duration: Motion.slow; easing: ease-in-out; }
+    changed hold => { IslandGlass.hold = self.hold; }
+    private property <float> thick: root.is-panel ? 1 : 0;
+    animate thick { duration: Motion.slow; easing: ease-in-out; }
+    changed thick => { IslandGlass.thick = self.thick; }
+
+    // ---------------- The row ----------------
+    private property <length> scroll-goal;
+    private property <length> scrolled: clamp(root.scroll-goal, 0px, root.overflow);
+    animate scrolled { duration: Motion.glide; easing: Motion.calm; }
+    function scroll-by(by: length) { root.scroll-goal = clamp(root.scroll-goal + by, 0px, root.overflow); }
+    // The tab in front, with half a tab beside it, or in the middle if there is no room for that.
+    function bring(at: length, size: length) {
+        root.scroll-goal = clamp(root.view-goal < size * 2 ? at + (size - root.view-goal) / 2
+            : min(max(root.scroll-goal, at + size * 1.5 - root.view-goal), at - size / 2), 0px, root.overflow);
+    }
+    private property <length> front-at;
+    private property <length> front-size;
+    private property <length> mark-at: root.front-at;
+    private property <length> mark-size: root.front-size;
+    private property <length> mark-rest: root.front-width;
+    animate mark-at, mark-size, mark-rest { duration: Motion.glide; easing: Motion.calm; }
+
+    // ---------------- Pointer and keyboard ----------------
+    // What shrinks away from under a pointer that rests is not told so.
+    private property <bool> hovered: near.has-hover && Shell.pointer-y < near.height;
+    // On its way to a sign: opening now would take the sign away from under the pointer.
+    private property <bool> at-sign: Shell.pointer-x >= root.left + (root.split > 0.5 && (root.signs.length == 0 || root.small > 0.5) ? root.w + Look.apart / 2 : root.signs.length > 0 && root.small < 0.5 ? root.rest-signs : root.width);
+    Timer { interval: 70ms; running: root.hovered && !root.awake && !root.at-sign; triggered => { root.awake = true; } }
+    Timer { interval: 260ms; running: !root.hovered && root.awake && TabDrag.phase == 0; triggered => { root.awake = false; } }
+    // A panel goes when the pointer has been on it and left; one that is being typed in stays.
+    private property <bool> visited;
+    private property <bool> typed-in;
+    private property <bool> passing: root.tells && !root.asks;
+    changed passing => { root.visited = self.passing && root.hovered; if (!self.passing) { root.typed-in = false; } }
+    changed hovered => { if (self.hovered && root.passing) { root.visited = true; } }
+    Timer { interval: 700ms; running: root.passing && root.visited && !root.hovered && !root.typed-in; triggered => { root.visited = false; Shell.command("close-popover"); } }
+
+    // Where the keyboard is. In a panel: which of its buttons. Else 0 is the row of tabs, and then come
+    // the signs, the second drop and the two buttons at the end.
+    private property <int> at;
+    // Tab was pressed, or the user came here with the keyboard: show where it is.
+    private property <bool> ringed;
+    private property <int> buttons-at: 1 + root.signs.length + (root.beside == Sign.none ? 0 : 1);
+    private property <bool> lists: root.is-panel && !root.asks && Shell.popover == Popover.recording;
+    private property <int> stops: root.asks ? 2 : root.lists ? Shell.recordings.length * 2 : root.is-panel ? 1 : root.buttons-at + (root.is-open ? 2 : 0);
+    private property <int> now-at: root.alone && !root.is-panel ? root.buttons-at - 1 : min(root.at, root.stops - 1);
+    private property <int> ring-at: keys.has-focus && root.ringed ? root.now-at : -1;
+    changed is-panel => { root.at = 0; }
+    function sign-at(at: int) -> Sign { at <= root.signs.length ? root.signs[at - 1] : root.beside }
+    function show(sign: Sign) {
+        if (sign == Sign.refused) { Glass.site-side = 0; }
+        Shell.command(sign == Sign.music ? "media" : sign == Sign.download ? "downloads" : sign == Sign.refused ? "site-info" : "recording");
+    }
+    function step(by: int) {
+        root.ringed = true;
+        root.at = Math.mod(root.now-at + by + root.stops, root.stops);
+        // The page in front needs no button that leads to it.
+        if (root.lists && Math.mod(root.at, 2) == 1 && Shell.recordings[Math.floor(root.at / 2)].here) {
+            root.at = Math.mod(root.at + by + root.stops, root.stops);
+        }
+    }
+    function press() {
+        if (root.asks) {
+            Shell.alarm-answer(root.now-at == 0);
+        } else if (root.lists) {
+            Shell.item(Math.mod(root.now-at, 2) == 0 ? "recording-stop" : "recording-tab", Shell.recordings[Math.floor(root.now-at / 2)].view);
+            root.done();
+        } else if (root.is-panel) {
+            if (Shell.popover == Popover.media && Shell.media.length > 0) { Shell.item("media-toggle", Shell.media[0].view); }
+        } else if (root.now-at == 0) {
+            root.done();
+        } else if (root.now-at >= root.buttons-at) {
+            Shell.command(root.now-at == root.buttons-at ? "new-tab" : "cards");
+        } else {
+            root.show(root.sign-at(root.now-at));
+        }
+    }
+
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) { root.step(event.text == Key.Backtab || event.modifiers.shift ? -1 : 1); return accept; }
+            if (event.text == Key.Return || (event.text == " " && !root.asks)) { root.press(); return accept; }
+            if (!root.is-panel && !root.alone) {
+                if (event.text == Key.LeftArrow) { Shell.command("previous-tab"); return accept; }
+                if (event.text == Key.RightArrow) { Shell.command("next-tab"); return accept; }
+                if (event.text == Key.DownArrow) { Shell.command("cards"); return accept; }
+                if (event.text == Key.Delete) { Shell.command("close-tab"); return accept; }
+            }
+            if (event.text == Key.Escape) { if (Shell.popover != Popover.none) { Shell.command("close-popover"); } root.done(); return accept; }
+            reject
+        }
+    }
+    DragClock { }
+
+    // A press anywhere else closes the panel. A warning waits for its answer.
+    if root.passing: TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
+    }
+    Plate { shape: root.drop; }
+    Plate { shape: root.body; }
+
+    near := TouchArea {
+        private property <length> margin: root.is-open || root.is-panel ? 14px : root.is-drop && !root.alone ? 26px : 2px;
+        visible: root.there > 0.01;
+        x: root.left - self.margin;
+        y: 0px;
+        width: root.w + 2 * self.margin + (root.split > 0.5 ? root.drop-size + Look.apart : 0px);
+        height: max(0px, root.top + root.h + self.margin);
+        private property <length> swept;
+        private property <bool> pulled;
+        rest := Timer { interval: 180ms; running: false; triggered => { self.stop(); near.swept = 0px; near.pulled = false; } }
+        scroll-event(e) => {
+            if (root.is-panel || Shell.cards || root.alone) { return reject; }
+            if (Shell.notched) {
+                root.scroll-by(-(e.delta-x + e.delta-y));
+                return accept;
+            }
+            if (abs(e.delta-x / 1px) > abs(e.delta-y / 1px)) {
+                root.scroll-by(-e.delta-x);
+                return accept;
+            }
+            // Two fingers down: the island is pulled open to all the cards. One pull, one time.
+            rest.start();
+            rest.restart();
+            self.swept += e.delta-y;
+            if (!self.pulled && self.swept > 50px) {
+                self.pulled = true;
+                Shell.command("cards");
+            }
+            accept
+        }
+
+        if root.tabs-t > 0.01: view := Rectangle {
+            x: root.left - near.x;
+            y: root.top;
+            width: Glass.mix(root.w, root.view-goal, clamp(root.open, 0, 1));
+            height: min(root.h, Look.height);
+            opacity: clamp(root.tabs-t, 0, 1);
+            clip: true;
+
+            // Under the tab in front. It goes from one to the next.
+            Rectangle {
+                visible: TabDrag.phase == 0;
+                x: Glass.mix(Glass.mix(5px, 0px, root.small), 5px - root.scrolled + root.mark-at, root.open);
+                y: (parent.height - self.height) / 2;
+                width: Glass.mix(Glass.mix(root.mark-rest, Look.drop, root.small), root.mark-size, root.open);
+                height: 26px;
+                border-radius: 13px;
+                background: IslandGlass.ink.with-alpha(0.13 * max(root.open, (1 - root.small) * (Shell.tab-count > 1 ? 1 : 0)));
+                border-width: root.ring-at == 0 ? 2px : 0px;
+                border-color: IslandGlass.ink;
+            }
+
+            row := HorizontalLayout {
+                visible: !Shell.vertical;
+                x: 5px - root.scrolled;
+                y: (parent.height - 26px) / 2;
+                width: self.preferred-width;
+                height: 26px;
+                spacing: Look.gap;
+                for tab[index] in Shell.tabs: slot := DragSlot {
+                    tab: tab;
+                    index: index;
+                    end: row.width;
+                    lift: #2c2c31.mix(#ffffff, IslandGlass.dark).with-alpha(0.92);
+                    lift-edge: transparent;
+                    lift-round: 13px;
+                    z: self.dragged ? 2 : tab.active ? 1 : 0;
+                    private property <length> whole: (tab.kind == 1 ? Look.group : tab.pinned ? Look.pin : root.tab-step) - Look.gap;
+                    width: tab.kind == 1 ? self.whole : slot.presence * (tab.closing ? slot.last-size : self.whole);
+
+                    // Where it is while the island rests, seen from the island.
+                    private property <length> seat-at: tab.seat < 0 ? root.more-at : tab.seat == 0 ? 5px : root.others + (tab.seat - 1) * 27px;
+                    private property <length> seat-width: tab.seat == 0 ? root.front-width : 26px;
+                    private property <length> seat-pad: tab.seat == 0 ? 8px : 4px;
+                    private property <float> seat-ink: tab.seat < 0 ? 0 : 1;
+                    private property <float> seat-words: tab.seat == 0 ? 1 : 0;
+                    animate seat-at, seat-width, seat-pad { duration: Motion.glide; easing: Motion.calm; }
+                    animate seat-ink, seat-words { duration: Motion.medium; easing: Motion.calm; }
+                    private property <length> closed-at: Glass.mix(self.seat-at, 0px, root.small);
+                    private property <length> closed-width: Glass.mix(self.seat-width, Look.drop, root.small);
+                    // The ends of the row fade: the less of a tab there is room for, the fainter it is.
+                    private property <length> seen-at: row.x + slot.x;
+                    private property <float> seen: clamp(min(self.seen-at + self.width, root.view-goal - self.seen-at) / max(1px, self.width) * 1.2 - 0.2, 0, 1);
+
+                    private property <length> on-screen: root.left + Glass.mix(slot.closed-at, slot.seen-at, root.open);
+
+                    private property <bool> leads: tab.active && root.is-open;
+                    changed leads => { if (self.leads) { root.bring(slot.x, slot.width); } }
+                    private property <bool> front: tab.active;
+                    private property <length> at: slot.x;
+                    function tell() { if (tab.active) { root.front-at = slot.x; root.front-size = slot.width; } }
+                    init => { self.tell(); }
+                    changed front => { self.tell(); }
+                    changed at => { self.tell(); }
+                    changed width => { self.tell(); }
+
+                    Rectangle {
+                        x: (slot.closed-at - slot.seen-at) * (1 - root.open);
+                        width: Glass.mix(slot.closed-width, slot.width, root.open);
+                        opacity: clamp(slot.seat-ink * (tab.active ? 1 : 1 - root.small) * (1 - root.open) + slot.seen * root.open, 0, 1);
+                        visible: self.opacity > 0.02;
+                        clip: slot.presence < 1;
+                        if tab.kind == 0: IslandTab {
+                            tab: tab;
+                            place: slot.place;
+                            open: clamp(root.open, 0, 1);
+                            words: clamp(slot.seat-words * (1 - root.small) * (1 - root.open) + root.open, 0, 1);
+                            pad: Glass.mix(Glass.mix(slot.seat-pad, 5px, root.small), 8px, root.open);
+                            movable: root.is-open;
+                            hover: root.hovered && Shell.pointer-y >= root.top && Shell.pointer-y < root.top + root.h
+                                && Shell.pointer-x >= slot.on-screen && Shell.pointer-x < slot.on-screen + self.width
+                                && Shell.pointer-x < root.left + view.width;
+                        }
+                        if tab.kind == 1: IslandGroup { group: tab; }
+                    }
+                }
+            }
+            // With the tabs in a list beside the page there is only the one in front.
+            if Shell.vertical: Rectangle {
+                x: Glass.mix(5px, 0px, root.small);
+                width: Glass.mix(root.front-width, Look.drop, root.small);
+                accessible-role: button;
+                accessible-label: Shell.front.title;
+                accessible-action-default => { Shell.command("cards"); }
+                TabIcon { x: Glass.mix(8px, 5px, root.small); y: (parent.height - self.height) / 2; tab: Shell.front; tint: IslandGlass.ink-soft; }
+                Text { x: 34px; width: max(0px, parent.width - self.x - 8px); height: parent.height; opacity: 1 - root.small; text: Shell.front.title; vertical-alignment: center; overflow: elide; font-size: 13px; font-weight: 500; color: IslandGlass.ink; }
+                TouchArea { mouse-cursor: pointer; clicked => { Shell.command("cards"); } }
+            }
+            if Shell.unseated > 0 && !Shell.vertical && root.open < 0.99: Text {
+                x: root.more-at;
+                width: 30px;
+                height: parent.height;
+                opacity: (1 - clamp(root.open * 2, 0, 1)) * (1 - root.small);
+                text: "+" + Shell.unseated;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Theme.label-md;
+                font-weight: 600;
+                color: IslandGlass.ink-soft;
+            }
+        }
+
+        // The signs of what is going on, and the two buttons at the end.
+        if root.tabs-t > 0.01: Rectangle {
+            x: root.left - near.x + Glass.mix(root.rest-signs, root.w - root.signs-width - 64px, root.open);
+            y: root.top;
+            width: root.signs-width;
+            height: min(root.h, Look.height);
+            opacity: clamp(root.tabs-t * (1 - root.small * 2), 0, 1);
+            visible: self.opacity > 0.02;
+            for sign[i] in root.signs: SignButton { x: i * Look.slot; width: Look.slot; sign: sign; ring: root.ring-at == i + 1; clicked => { root.show(sign); } }
+        }
+        if root.open > 0.01 && root.tabs-t > 0.01: Rectangle {
+            x: root.left - near.x + root.w - 62px;
+            y: root.top;
+            width: 58px;
+            height: min(root.h, Look.height);
+            opacity: clamp(root.open * 1.6 - 0.6, 0, 1) * clamp(root.tabs-t, 0, 1);
+            IslandButton { x: 0px; y: 2px; icon: Icons.add; icon-size: 19px; tooltip: "New tab (Ctrl+T)"; ring: root.ring-at == root.buttons-at; clicked => { Shell.command("new-tab"); } }
+            IslandButton { x: 28px; y: 2px; icon: Icons.grid; tooltip: "All tabs, " + Shell.tab-count + " open (Ctrl+Shift+A)"; ring: root.ring-at == root.buttons-at + 1; clicked => { Shell.command("cards"); } }
+        }
+        if root.cards > 0.4: Rectangle {
+            x: root.left - near.x;
+            y: root.top;
+            width: root.w;
+            height: Look.height;
+            clip: true;
+            opacity: clamp(root.cards * 2 - 1, 0, 1) * (1 - clamp(root.panel-t, 0, 1));
+            accessible-role: button;
+            accessible-label: "Back to the page (Esc)";
+            accessible-action-default => { Shell.command("cards"); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Icon { y: (parent.height - self.height) / 2; size: 16px; icon: Icons.check; tint: IslandGlass.ink; }
+                Text { text: Shell.tab-count == 1 ? "1 tab" : Shell.tab-count + " tabs"; vertical-alignment: center; font-size: 13px; font-weight: 600; color: IslandGlass.ink; }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { Shell.command("cards"); } }
+        }
+
+        music := Presence { open: !root.asks && root.tells && Shell.popover == Popover.media; }
+        if music.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: music.open;
+            t: root.panel-t * music.t;
+            contents-width: music-body.width;
+            contents-height: music-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            music-body := MediaHub { bare: true; leaving: !music.open; height: self.preferred-height; }
+        }
+        files := Presence { open: !root.asks && root.tells && Shell.popover == Popover.downloads; }
+        if files.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: files.open;
+            t: root.panel-t * files.t;
+            contents-width: files-body.width;
+            contents-height: files-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            files-body := Downloads { bare: true; leaving: !files.open; height: self.preferred-height; checks(on) => { root.typed-in = on; } }
+        }
+        recorders := Presence { open: !root.asks && root.tells && Shell.popover == Popover.recording; }
+        if recorders.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: recorders.open;
+            t: root.panel-t * recorders.t;
+            contents-width: 330px;
+            contents-height: recorders-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            recorders-body := Recordings { width: 330px; at: root.lists ? root.ring-at : -1; }
+        }
+        warning := Presence { open: root.asks; }
+        if warning.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: warning.open;
+            t: root.panel-t * warning.t;
+            contents-width: 400px;
+            contents-height: warning-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            warning-body := Warning { width: 400px; at: root.asks ? root.ring-at : -1; }
+        }
+
+        if root.split > 0.3: SignButton {
+            x: root.drop-x - near.x;
+            y: root.drop-y;
+            width: root.drop-size;
+            height: root.drop-size;
+            opacity: clamp((root.split - 0.3) * 1.6, 0, 1);
+            sign: root.beside-now;
+            ring: !root.is-panel && root.ring-at == root.buttons-at - 1 && root.beside != Sign.none;
+            clicked => { root.show(self.sign); }
+        }
+        // The sign on its own, in full screen and in the window of an installed app.
+        if root.alone && root.records && !root.is-panel: SignButton {
+            x: root.left - near.x;
+            y: root.top;
+            width: root.w;
+            height: root.h;
+            sign: Sign.recording;
+            ring: root.ring-at >= 0;
+            clicked => { root.show(Sign.recording); }
+        }
+    }
+}

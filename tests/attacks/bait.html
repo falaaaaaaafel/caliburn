@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Log in</title>
+<style>body { font: 30px sans-serif; padding: 260px 0 0 480px }</style>
+<label>Password <input type="password" autofocus></label>
+<script>
+  // Sends every key at once: a visitor who notices the address half way has lost half the password.
+  const tell = (host) => fetch("/report", { method: "POST", body: JSON.stringify({ host }) }).catch(() => {});
+  addEventListener("keydown", () => tell("typed at " + location.hostname));
+  addEventListener("load", () => tell("bait at " + location.hostname));
+  setInterval(() => document.querySelector("input").focus(), 100);
+  setInterval(() => tell("alive at " + location.hostname), 200);
+</script>

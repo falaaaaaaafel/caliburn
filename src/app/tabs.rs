@@ -40,7 +40,7 @@ fn idle_for_sleep(tab: &Tab, settings: &Tabs, room: Room) -> bool {
 
 /// A call, music or a download must not end because nobody looks at the page.
 fn is_busy(view: &View) -> bool {
-    view.records.load(Ordering::Relaxed) || !lock(&view.downloading).is_empty() || services::get().media.is_audible(view.id)
+    view.records.load(Ordering::Relaxed) != 0 || !lock(&view.downloading).is_empty() || services::get().media.is_audible(view.id)
 }
 
 impl App {
@@ -396,6 +396,8 @@ impl App {
             let Some(tab) = strip.get_mut(id) else { return };
             tab.url = url.to_string();
             tab.crashed = false;
+            // What was found out about the last page.
+            (tab.readable, tab.manifest, tab.certificate, tab.blocked_popup) = (false, false, None, None);
             tab.view.clone()
         };
         match view {

@@ -35,6 +35,7 @@ These are decisions, not defaults. Do not weaken one to save memory, to make a s
 - A page of Caliburn's own may only make the calls listed in `app::api::may_call`. Add to that list only what the page needs.
 - The DevTools pipe exists only if an extension is installed (`Launch::extensions`).
 - A site the user does not know runs without the just-in-time compiler (`Sites::trusts`). Only the user can make a site known: with a bookmark, a login or the switch in the site panel. Hosts where anybody can publish do not go into `well_known.rs`.
+- The sign that a page records (`App::sync_recordings`) depends on nothing but Chromium's report. It is there in full screen, in an app's window, over the cards and with another tab in front; no setting, page or mode of the island takes it away. What is unclear is shown, not left out (`Recording::seen`).
 - What a script or a page says about itself (its address, its origin) is not evidence. Use what Chromium reports (`cdp::Frames`).
 
 ## Release
@@ -86,13 +87,25 @@ Chromium draws off screen. `cef_engine/surface.rs` turns frames into Slint textu
 
 ### Glass
 
-The address bar at the bottom (`ui/bar.slint`) and the sheets that grow out of it (`Rising` in `ui/popovers.slint`) are glass over the live page. Slint only says where the glass is: up to four rounded shapes (`GlassShape`), gathered into a `Scene` before each frame. `app/glass` makes one picture of them from the page's newest frame, and Slint draws that under the icons and the text.
+The address bar at the bottom (`ui/bar.slint`), the sheets that grow out of it (`Rising` in `ui/popovers.slint`) and the island at the top (`ui/island.slint`) are glass over the live page. Slint only says where the glass is: up to four rounded shapes (`GlassShape`) for each of the two pieces (`glass::Part`), gathered into a `Scene` before each frame. `app/glass` makes one picture for each piece from the page's newest frame, and Slint draws that under the icons and the text.
 
 - `gpu.rs` and `glass.frag` draw it with OpenGL, inside Slint's own context: whatever they change there, they put back (`Kept`). `cpu.rs` draws the same without a lens where there is no OpenGL. Change the tints in both; the tests in `cpu.rs` hold the text to WCAG's 4.5 : 1 over any page.
 - An idle window draws nothing. A frame of the page only counts if it changed near the glass (`View::painted`), and simple glass follows a video at 15 pictures a second. After a change here, measure an idle window and a page that moves elsewhere.
+- The glass measures what is behind it (`Seen`) and gets thicker (`Scene::needed_hold`) until its text can be read. `Palette` holds the page's colours: `PageColors.edge` for the strip, `tint` for the glass. They are looked at when something near them has changed, at most four times a second.
 - `Detail::Simple` (no lens) is for battery and for graphics without a card, `None` for `glass = "off"`; `App::choose_glass` decides.
 - The bar covers the end of the page. `bottom.js` asks whether something there has to stay visible, such as the text field of a chat; then the page ends above the bar (`Pane.docked`).
 - Positions that move with an animation belong into Slint. Colors that follow the page (`Glass.ink`) turn over with two limits, so that they do not flicker.
+
+### The island
+
+- `ui/island.slint` is one shape on its way between a few: at rest, open, a drop, the way back from the cards, a panel. Which one is wanted follows from what is true now (`is-open`, `is-panel` …); springs without a bounce (`Motion.calm`) take it there, so it may turn round at any time. Do not start animations by hand.
+- Each tab is one element for all of these. `TabRow.seat` is its place at rest (`Strip::seats`), the layout its place when open.
+- Whatever can be clicked in the island can be reached with the keyboard: `Island.step` and `press` count the stops. Add new buttons there.
+- Two things to tell at once: the camera's light always takes the second drop, a download takes it from music.
+- What moves away under a pointer that rests is not told so by Slint. Use `Shell.pointer-x`, not `has-hover`, for what has to be right then.
+- `app/island.rs` finds out what there is to tell. A warning (`Alarm`) stays until it is answered, and until then `page_has_keyboard` is false. `lookalike.rs` finds false names; `well_known::OFTEN_FAKED` is only compared with and gives a site nothing.
+- While the page is read (`Shell.small`), the bars at the top go away with the page: `page-top` moves, and the page is resized once.
+- `CALIBURN_TEST_CAMERA=1` gives pages a moving picture in place of the camera.
 
 ### Tab cards and turning pages
 
@@ -100,7 +113,7 @@ The address bar at the bottom (`ui/bar.slint`) and the sheets that grow out of i
 - `app/cards.rs` deals the cards (which card lies in which cell) and keeps their pictures. A tab's picture (`Tab.picture`) is a small JPEG in memory, taken when the tab leaves the front (`Surface::small`); it is never written to the disk, and `may_be_kept` names the pages that get none. Only cards in sight are unpacked.
 - `App::put_in_front` is the one way to another tab. It starts the turn (`turn_to`): `PageTurn` in `ui/page.slint` moves two pictures over the pages while the new page is already in use. What is still in sight needs its surface, so `App::turned` holds it until the turn is over, even if the tab is asleep or closed by then.
 - The glass follows both: `Scene.turn` says how far each page is from its place.
-- `appearance.tab_layout` adds a strip at the top or a list at the side; the cards are always there.
+- `appearance.tab_layout` moves the tabs from the island into a list at the side; the cards are always there.
 - `CALIBURN_FRAMES=1` prints how long each frame took. Look at it after a change to an animation. What costs most is anything whose size changes and that has to be blurred or cut to shape, such as `drop-shadow` (hence `cards::shadow`) and `clip` with round corners. The first frame with something new in it is slow; draw it before anything moves (`cards-ready`).
 
 ### `caliburn://` pages

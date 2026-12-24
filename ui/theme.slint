@@ -125,6 +125,10 @@ export global Motion {
     out property <duration> glide: still ? 0ms : 340ms;
     out property <easing> drop: spring(0.2);
     out property <easing> settle: spring(0.05);
+    // The island never bounces. It keeps its speed when it is sent elsewhere half way.
+    out property <easing> calm: spring(0);
+    // Colours that follow the page melt.
+    out property <duration> melt: still ? 0ms : 620ms;
     // The bars sliding away for fullscreen and back.
     out property <duration> chrome: still ? 0ms : 200ms;
 }
@@ -149,6 +153,7 @@ export component Presence inherits Rectangle {
 // Material Symbols path data (24×24 viewbox).
 export global Icons {
     out property <string> cards: "M3 5H1v16c0 1.1.9 2 2 2h16v-2H3V5zm18-4H7c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 16H7V3h14v14z";
+    out property <string> grid: "M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 4v8h8v-8H3zm6 6H5v-4h4v4zm4-16v8h8V3h-8zm6 6h-4V5h4v4zm-6 4v8h8v-8h-8zm6 6h-4v-4h4v4z";
     out property <string> usb: "M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.07c.7-.37 1.2-1.08 1.2-1.93 0-1.21-.99-2.2-2.2-2.2S4.8 7.79 4.8 9c0 .85.5 1.56 1.2 1.93V13c0 1.11.89 2 2 2h3v3.05c-.71.37-1.2 1.1-1.2 1.95 0 1.22.99 2.2 2.2 2.2s2.2-.98 2.2-2.2c0-.85-.49-1.58-1.2-1.95V15h3c1.11 0 2-.89 2-2v-2h1V7h-4z";
     out property <string> install: "M20 3H4c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h4v2h8v-2h4c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 13H4V5h16v11zm-4-6.5l-4 4-4-4 1.4-1.4 1.6 1.6V6h2v3.7l1.6-1.6z";
     out property <string> back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
@@ -217,9 +222,9 @@ export component Icon inherits Path {
     viewbox-width: 24;
     viewbox-height: 24;
     commands: icon;
+    // Not animated here: where the colour melts already, on the glass, it would come too late.
     fill: tint;
     stroke-width: 0px;
-    animate fill { duration: Motion.fast; easing: ease-out; }
 }
 
 // Circular 40px icon button with an M3 state layer, optional "selected" tonal fill and badge dot.
@@ -241,6 +246,8 @@ export component IconButton inherits Rectangle {
     // For the owner to animate the glyph alone.
     in property <angle> icon-rotation: 0deg;
     in property <float> icon-scale: 1;
+    // The keyboard is on this button.
+    in property <bool> ring;
     out property <bool> hovered: ta.has-hover;
     callback clicked();
     // Toolbar-sized buttons raise and grow their glyph under the pointer.
@@ -267,6 +274,8 @@ export component IconButton inherits Rectangle {
             background: root.layer.with-alpha(!root.enabled ? 0
                 : ta.pressed ? Theme.press-opacity
                 : ta.has-hover ? Theme.hover-opacity : 0);
+            border-width: root.ring ? 2px : 0px;
+            border-color: root.layer;
             animate background { duration: Motion.fast; easing: ease-out; }
         }
 

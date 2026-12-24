@@ -32,6 +32,8 @@ export struct TabRow {
     fresh: bool,
     // Closed already; the row stays while it shrinks away.
     closing: bool,
+    // Its place in the island at rest: 0 the tab in front, then its neighbours in their order; -1: none.
+    seat: int,
 }
 
 // One tab, or one closed group, in the view with all tabs.
@@ -92,6 +94,11 @@ export struct DetailRow { label: string, value: string }
 export struct PermissionRow { key: string, label: string, value: int }
 export struct ProfileRow { id: string, name: string, avatar: string, color: color, picture: image, has-picture: bool, current: bool }
 export struct MenuRow { id: string, text: string, icon: string, trailing: string, enabled: bool, separator: bool, checked: bool }
+// A page that uses the camera, the microphone or the screen right now. `kind`: 1 only the microphone,
+// 2 the camera, 3 the screen.
+export struct RecordingRow { view: int, site: string, what: string, kind: int, here: bool }
+// A warning that stays until it is answered.
+export struct Alarm { visible: bool, title: string, text: string, leave: string, stay: string }
 export struct AccountRow { id: int, username: string, site: string }
 
 export struct Prompt {
@@ -117,7 +124,7 @@ export struct BookmarkEdit { visible: bool, title: string }
 export struct InstallOffer { visible: bool, loading: bool, url: string, has-icon: bool, icon: image }
 
 export enum Popover {
-    none, suggestions, downloads, menu, site, media, profiles, context, logins, extension, extensions, group, capture, print
+    none, suggestions, downloads, menu, site, media, profiles, context, logins, extension, extensions, group, capture, print, recording
 }
 
 export global Shell {
@@ -131,9 +138,15 @@ export global Shell {
     out property <duration> tab-open-time: Motion.slow;
     out property <duration> tab-close-time: Motion.exit;
     in property <int> tab-count;
-    // Beside the page, or above it.
+    // The one the keyboard and the bars belong to.
+    in property <TabRow> front;
+    // How many of them the island does not show at rest.
+    in property <int> unseated;
+    in property <int> group-rows;
+    // Counts the times the keyboard went to another tab: the island shows them all for a moment.
+    in property <int> peeks;
+    // The tabs are a list beside the page; the island only tells what is going on.
     in property <bool> vertical;
-    in property <bool> strip;
     in-out property <length> vertical-width: 260px;
     in-out property <string> tab-filter;
     in property <bool> compact;
@@ -165,6 +178,22 @@ export global Shell {
     in property <string> title;
     // Follows the window; `app.slint` keeps it.
     in-out property <bool> maximized;
+
+    // Where the pointer was last seen near the top. What moves away under a pointer that rests is not
+    // told so by Slint.
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    // The last turn of a wheel came from one with notches.
+    in property <bool> notched: true;
+
+    // ---------------- What is going on ----------------
+    in property <[RecordingRow]> recordings;
+    in property <Alarm> alarm;
+    callback alarm-answer(bool);
+    // A download has finished a moment ago.
+    in property <bool> download-done;
+    // The page in front has a certificate that Chromium does not trust.
+    in property <bool> refused;
 
     // ---------------- Panes ----------------
     in property <[Pane]> panes;

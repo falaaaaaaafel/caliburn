@@ -13,6 +13,10 @@ uniform float dark;        // 0 = bright glass with dark text, 1 = the other way
 uniform vec3 surface;      // what a sheet is tinted with
 uniform float veil;        // how much of what is behind is the surface and not the page
 uniform float lens;        // how strongly the edge bends what is behind it
+uniform vec3 tint;         // the page's own colour
+uniform float tinted;      // how much of it is in the glass
+uniform float hold;        // how much of the glass is a plain plate, so that text on it can be read
+uniform float thick;       // the bar is as thick as a sheet
 
 float box(vec2 p, vec4 shape, float radius) {
     vec2 q = abs(p - shape.xy) - shape.zw + radius;
@@ -62,10 +66,12 @@ void main() {
 
     // Livelier colours, then dark or bright enough to read on.
     body = mix(vec3(dot(body, vec3(0.2126, 0.7152, 0.0722))), body, 1.55);
+    body = mix(body, tint, tinted);
     body = mix(body * 0.40 + 0.58, body * 0.45 + 0.05, dark);
+    body = mix(body, mix(vec3(0.965), vec3(0.085, 0.085, 0.10), dark), hold);
     // A sheet holds a lot of text: thicker glass.
-    float thick = shapes[3].z > 0.0 ? smoothstep(0.0, 10.0 * scale, bar(p) - sheet(p)) : 0.0;
-    body = mix(body, surface, 0.80 * thick);
+    float sheeted = shapes[3].z > 0.0 ? smoothstep(0.0, 10.0 * scale, bar(p) - sheet(p)) : 0.0;
+    body = mix(body, surface, 0.80 * max(sheeted, thick));
 
     // Light from the top left catches the edge, and leaves at the bottom right.
     float facing = dot(normal, vec2(-0.5, -0.866));

@@ -3,15 +3,15 @@
 
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Global};
+use slint::{ComponentHandle, Global, Model};
 
-use super::glass::{Detail, Glass, Scene, Shape};
+use super::glass::{self, Detail, Glass, Part, Scene, Shape};
 use super::engine_events::is_web;
 use super::{App, windows};
 use crate::cef_engine::ViewId;
 use crate::cef_engine::surface::Frame;
 use crate::config::GlassMode;
-use crate::ui::{self, AppWindow, GlassShape};
+use crate::ui::{self, AppWindow, GlassPicture, GlassShape};
 
 /// Follows the scrolling of the page in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -128,6 +128,7 @@ impl App {
         let scale = self.ui.window().scale_factor();
         let (x, y) = self.pane_origin(pane);
         let painted = painted.map(|r| [r.x, r.y, r.width, r.height].map(|v| v as f32));
+        self.glass.panes_are_at(self.ui.get_page_x() * scale, self.ui.get_page_y() * scale);
         self.glass.set_page(pane, frame.map(|frame| (frame, x * scale, y * scale)), painted);
     }
 
@@ -139,7 +140,9 @@ impl App {
             GlassMode::Simple => Some(Detail::Simple),
             GlassMode::Auto => Some(if crate::system::on_battery() { Detail::Simple } else { self.glass.best_detail() }),
         };
-        ui::Glass::get(&self.ui).set_on(detail.is_some());
+        let glass = ui::Glass::get(&self.ui);
+        glass.set_on(detail.is_some());
+        glass.set_lively(detail == Some(Detail::Full));
         if self.glass.detail.replace(detail) != detail {
             self.ui.window().request_redraw();
         }
@@ -158,32 +161,17 @@ impl App {
 
 /// Just before the window is drawn: bring the glass up to date.
 pub fn draw_glass(ui: &AppWindow, glass: &Glass) {
-    let Some(detail) = glass.detail.get() else { return };
     let scale = ui.window().scale_factor();
-    let shape = |s: GlassShape| Shape { x: s.x * scale, y: s.y * scale, width: s.width * scale, height: s.height * scale, radius: s.radius * scale };
-    let look = ui::Glass::get(ui);
-    let surface = ui::Theme::get(ui).get_surface_container();
-    let scene = Scene {
-        shapes: [shape(ui.get_glass_nav()), shape(ui.get_glass_address()), shape(ui.get_glass_tools()), shape(ui.get_glass_sheet())],
-        scale,
-        dark: look.get_dark(),
-        veil: ui.get_glass_veil(),
-        turn: ui.get_turning().then(|| {
-            [[ui.get_turn_old_x(), ui.get_turn_old_y()], [ui.get_turn_new_x(), ui.get_turn_new_y()]].map(|at| at.map(|v| v * scale))
-        }),
-        surface: [surface.red(), surface.green(), surface.blue()].map(|v| f32::from(v) / 255.0),
-        detail,
-    };
-    if let Some(picture) = glass.draw(&scene) {
-        let size = picture.image.size();
-        look.set_picture(picture.image);
-        look.set_picture_x(picture.x as f32 / scale);
-        look.set_picture_y(picture.y as f32 / scale);
-        look.set_picture_width(size.width as f32 / scale);
-        look.set_picture_height(size.height as f32 / scale);
+    glass.panes_are_at(ui.get_page_x() * scale, ui.get_page_y() * scale);
+    take_colours(ui, glass);
+    let mut wait = glass.colours_due().filter(|_| shows_one_page(ui));
+    if let Some(detail) = glass.detail.get() {
+        for part in [Part::Bar, Part::Island] {
+            let later = draw_part(ui, glass, part, detail);
+            wait = wait.into_iter().chain(later).min();
+        }
     }
-    look.set_dark_behind(glass.wants_dark().unwrap_or_else(|| ui::Theme::get(ui).get_dark()));
-    if let Some(wait) = glass.unfinished(&scene)
+    if let Some(wait) = wait
         && !glass.waiting.replace(true)
     {
         let (ui, waiting) = (ui.as_weak(), glass.waiting.clone());
@@ -194,6 +182,103 @@ pub fn draw_glass(ui: &AppWindow, glass: &Glass) {
             }
         });
     }
+}
+
+/// Two pages beside each other have no common colours, and an installed app has a header.
+fn shows_one_page(ui: &AppWindow) -> bool {
+    let shell = ui::Shell::get(ui);
+    !shell.get_app_mode() && shell.get_panes().row_count() == 1
+}
+
+fn rgb(color: slint::Color) -> [f32; 3] {
+    [color.red(), color.green(), color.blue()].map(|v| f32::from(v) / 255.0)
+}
+
+fn color([r, g, b]: [f32; 3]) -> slint::Color {
+    slint::Color::from_rgb_f32(r, g, b)
+}
+
+/// The strip above the page continues it, and the glass is tinted with its colour.
+fn take_colours(ui: &AppWindow, glass: &Glass) {
+    let colours = ui::PageColors::get(ui);
+    let palette = if shows_one_page(ui) { glass.palette() } else { None };
+    let known = colours.get_known();
+    if known != palette.is_some() {
+        colours.set_known(palette.is_some());
+    }
+    let Some(palette) = palette else { return };
+    colours.set_edge(color(palette.edge));
+    // A video changes a little all the time: not worth drawing the glass again and again.
+    let far = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.03);
+    if !known || far(rgb(colours.get_tint()), palette.tint) {
+        colours.set_tint(color(palette.tint));
+    }
+    colours.set_edge_dark(needs_bright_ink(palette.edge, colours.get_edge_dark()));
+}
+
+/// White or black text on this colour? Both can be read in the narrow stretch between the limits,
+/// so the text stays as it is there.
+fn needs_bright_ink(on: [f32; 3], bright_now: bool) -> bool {
+    glass::relative_luminance(on) < if bright_now { 0.183 } else { 0.175 }
+}
+
+/// Returns when this piece wants to be looked at again.
+fn draw_part(ui: &AppWindow, glass: &Glass, part: Part, detail: Detail) -> Option<Duration> {
+    let scale = ui.window().scale_factor();
+    let shape = |s: GlassShape| Shape { x: s.x * scale, y: s.y * scale, width: s.width * scale, height: s.height * scale, radius: s.radius * scale };
+    let (bar, island, colours) = (ui::Glass::get(ui), ui::IslandGlass::get(ui), ui::PageColors::get(ui));
+    let theme = ui::Theme::get(ui);
+    // Where the strip has a colour of its own, the island lies on that and not on the page.
+    let on_strip = if part == Part::Bar || shows_one_page(ui) { 0.0 } else { ui.get_glass_strip() * (1.0 - island.get_thick()) };
+    let cards = ui.get_glass_veil();
+    let veil = on_strip.max(cards);
+    let surface = rgb(if on_strip > cards { theme.get_surface() } else { theme.get_surface_container() });
+    let toned = colours.get_toned() * (1.0 - veil);
+    let scene = Scene {
+        shapes: match part {
+            Part::Bar => [ui.get_glass_nav(), ui.get_glass_address(), ui.get_glass_tools(), ui.get_glass_sheet()].map(shape),
+            Part::Island => [shape(ui.get_glass_island()), shape(ui.get_glass_drop()), Shape::default(), Shape::default()],
+        },
+        scale,
+        dark: match part {
+            Part::Bar => bar.get_dark(),
+            Part::Island => island.get_dark(),
+        },
+        veil,
+        turn: ui.get_turning().then(|| {
+            [[ui.get_turn_old_x(), ui.get_turn_old_y()], [ui.get_turn_new_x(), ui.get_turn_new_y()]].map(|at| at.map(|v| v * scale))
+        }),
+        surface,
+        detail,
+        tint: rgb(colours.get_tone()),
+        tinted: toned * if part == Part::Bar { 0.12 } else { 0.24 },
+        hold: if part == Part::Bar { bar.get_hold() } else { island.get_hold() },
+        thick: if part == Part::Bar { 0.0 } else { island.get_thick() },
+    };
+    if let Some(picture) = glass.draw(part, &scene) {
+        let size = picture.image.size();
+        let picture = GlassPicture {
+            source: picture.image,
+            x: picture.x as f32 / scale,
+            y: picture.y as f32 / scale,
+            width: size.width as f32 / scale,
+            height: size.height as f32 / scale,
+        };
+        if part == Part::Bar { bar.set_picture(picture) } else { island.set_picture(picture) }
+    }
+    let dark = glass.wants_dark(part).filter(|_| on_strip < 0.5).unwrap_or_else(|| theme.get_dark());
+    let hold = glass.wants_hold(part, &scene) * (1.0 - veil);
+    match part {
+        Part::Bar => {
+            bar.set_dark_behind(dark);
+            bar.set_hold_needed(hold);
+        }
+        Part::Island => {
+            island.set_dark_behind(dark);
+            island.set_hold_needed(hold);
+        }
+    }
+    glass.unfinished(part, &scene)
 }
 
 #[cfg(test)]
@@ -214,5 +299,18 @@ mod tests {
         assert_eq!(reading.went_to(350.0), Some(false));
         assert_eq!(reading.went_to(900.0), Some(true));
         assert_eq!(reading.went_to(0.0), Some(false), "at the top");
+    }
+
+    #[test]
+    fn text_on_the_strip_can_always_be_read() {
+        for step in 0..=255u32 {
+            let grey = [step as f32 / 255.0; 3];
+            for bright_now in [true, false] {
+                let ink = if needs_bright_ink(grey, bright_now) { 1.0 } else { 0.0 };
+                assert!(glass::contrast(glass::relative_luminance(grey), ink) >= 4.45, "{step} {bright_now}");
+            }
+            // It never goes back and forth.
+            assert_eq!(needs_bright_ink(grey, needs_bright_ink(grey, true)), needs_bright_ink(grey, true));
+        }
     }
 }

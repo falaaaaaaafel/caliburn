@@ -1,25 +1,61 @@
-// What the glass bar and the sheets over it share. The glass itself is drawn in src/app/glass.
+// What the two pieces of glass, the address bar and the island, and the sheets over them share. The
+// glass itself is drawn in src/app/glass.
 
 import { Theme } from "theme.slint";
 
 // A rounded rectangle of glass in the window. Without a width it is not there.
 export struct GlassShape { x: length, y: length, width: length, height: length, radius: length }
 
+// The picture of some shapes together, and its place in the window.
+export struct GlassPicture { source: image, x: length, y: length, width: length, height: length }
+
+// What the window takes over from the page: `edge` is the colour of its upper edge, `tint` its liveliest.
+export global PageColors {
+    // Off: there is no page, or more than one.
+    in property <bool> known;
+    in property <color> edge;
+    in property <color> tint;
+    // Bright text is easier to read on `edge` than black one.
+    in property <bool> edge-dark;
+    // As they are now, on their way from the last page to this one. The window moves them.
+    in-out property <color> strip;
+    in-out property <color> tone;
+    in-out property <float> toned;
+    in-out property <float> dark;
+    // The colours of what is written on the strip above the page.
+    out property <color> ink: Colors.white.mix(Colors.black, root.dark);
+    out property <color> ink-soft: root.ink.with-alpha(0.88);
+}
+
+// The island at the top; the names mean the same as in `Glass`.
+export global IslandGlass {
+    in property <GlassPicture> picture;
+    in property <bool> dark-behind: true;
+    // How much of a plain plate the text needs over what is behind it now.
+    in property <float> hold-needed;
+    in-out property <float> dark: 1;
+    in-out property <float> hold;
+    // A panel has grown out of it, with a lot of text.
+    in-out property <float> thick;
+    out property <color> ink: Colors.white.mix(#101014, root.dark);
+    out property <color> ink-soft: root.ink.with-alpha(0.78);
+    out property <color> layer: root.ink.with-alpha(0.13);
+}
+
 export global Glass {
     // The end of the bar where the site panel was asked for: 0 left, 1 right.
     in-out property <float> site-side;
     // Off: the shapes are plain surfaces.
     in property <bool> on: true;
-    // The picture of all shapes together, and its place in the window.
-    in property <image> picture;
-    in property <length> picture-x;
-    in property <length> picture-y;
-    in property <length> picture-width;
-    in property <length> picture-height;
+    // All of it, with a graphics card and not on a battery: small things may move on their own.
+    in property <bool> lively: true;
+    in property <GlassPicture> picture;
     // What is behind the bar is dark, so the glass is dark and what is written on it bright.
     in property <bool> dark-behind: true;
     // From 0, bright glass, to 1, dark glass. The bar moves it.
     in-out property <float> dark: 1;
+    in property <float> hold-needed;
+    in-out property <float> hold;
     // The colours of what is written on the bar.
     out property <color> ink: Colors.white.mix(#101014, root.dark);
     out property <color> ink-soft: root.ink.with-alpha(0.72);
@@ -34,6 +70,16 @@ export global Glass {
     in-out property <length> seed-width;
 
     public pure function mix(from: length, to: length, t: float) -> length { return from + (to - from) * t; }
+}
+
+export component GlassImage inherits Image {
+    in property <GlassPicture> picture;
+    x: root.picture.x;
+    y: root.picture.y;
+    width: root.picture.width;
+    height: root.picture.height;
+    source: root.picture.source;
+    image-fit: fill;
 }
 
 // The same shape without glass.

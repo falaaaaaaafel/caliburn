@@ -4,7 +4,7 @@
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use super::{Page, Scene, Shape, Stage, luminance};
+use super::{Page, Palette, Scene, Seen, Shape, Stage, mix};
 use crate::cef_engine::surface::Frame;
 
 const SHRINK: i32 = 8;
@@ -121,14 +121,29 @@ impl Field {
     }
 }
 
-pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<f32>) {
+/// The colours of a page, from a few hundred of its pixels.
+pub fn palette(page: &Page) -> Option<Palette> {
+    let Frame::Pixels(buffer) = &page.frame else { return None };
+    let (width, height) = (buffer.width() as usize, buffer.height() as usize);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels = buffer.as_slice();
+    let grid = |rows: usize, below: usize| -> Vec<[u8; 4]> {
+        let cells = (0..rows).flat_map(|row| (0..32).map(move |column| (row, column)));
+        cells.map(|(row, column)| pixels[(row * below / rows) * width + column * width / 32]).map(|p| [p.r, p.g, p.b, p.a]).collect()
+    };
+    Some(Palette::of(&grid(4, height.min(6)), &grid(24, height)))
+}
+
+pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<Seen>) {
     let backdrop = Backdrop::of(stage, pages, scene.surface);
     let scale = scene.scale;
     let shapes = scene.shapes.map(|s| Shape { x: s.x - stage.x as f32, y: s.y - stage.y as f32, ..s });
     let has_sheet = shapes[3].is_there();
     let field = Field { shapes, merge: super::gpu::MERGE * scale };
     let mut picture = SharedPixelBuffer::<Rgba8Pixel>::new(stage.width as u32, stage.height as u32);
-    let (mut light, mut count) = (0.0, 0u32);
+    let mut seen = Vec::new();
     for (index, pixel) in picture.make_mut_slice().iter_mut().enumerate() {
         let (column, row) = (index as i32 % stage.width, index as i32 / stage.width);
         let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
@@ -149,9 +164,9 @@ pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<f32>
         }
         let page = backdrop.at(column, row);
         let behind = [0, 1, 2].map(|k| page[k] + (scene.surface[k] - page[k]) * scene.veil);
-        let grey = luminance(behind[0], behind[1], behind[2]);
-        light += grey;
-        count += 1;
+        if column % SHRINK == 0 && row % SHRINK == 0 {
+            seen.push(behind);
+        }
         let depth = (-d / (15.0 * scale)).clamp(0.0, 1.0);
         let edge = smooth(-1.9 * scale, -0.5 * scale, d);
         let glint = if edge > 0.0 {
@@ -162,17 +177,16 @@ pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<f32>
             0.0
         };
         let shine = edge * (0.07 + 0.50 * glint) * (1.0 - 0.38 * scene.dark) + (1.0 - depth).powi(3) * 0.05;
-        let thick = if has_sheet { 0.80 * smooth(0.0, 10.0 * scale, towards_sheet) } else { 0.0 };
+        let thick = 0.80 * scene.thick.max(if has_sheet { smooth(0.0, 10.0 * scale, towards_sheet) } else { 0.0 });
+        let body = scene.body(behind, scene.hold);
         let channel = |k: usize| {
-            let lively = grey + (behind[k] - grey) * 1.55;
-            let body = (lively * 0.40 + 0.58) * (1.0 - scene.dark) + (lively * 0.45 + 0.05) * scene.dark;
-            let body = body + (scene.surface[k] - body) * thick + shine;
+            let body = mix(body[k], scene.surface[k], thick) + shine;
             // `Rgba8Pixel` is not premultiplied, so the shadow under the soft edge is left out of the colour.
             (body.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
         };
         *pixel = Rgba8Pixel { r: channel(0), g: channel(1), b: channel(2), a: ((cover + shade * (1.0 - cover)) * 255.0 + 0.5) as u8 };
     }
-    (Image::from_rgba8(picture), (count > 0 && !pages.is_empty()).then_some(light / count as f32))
+    (Image::from_rgba8(picture), if pages.is_empty() { None } else { Seen::of(seen.into_iter()) })
 }
 
 fn smooth(from: f32, to: f32, v: f32) -> f32 {
@@ -182,6 +196,7 @@ fn smooth(from: f32, to: f32, v: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::luminance;
     use super::super::tests::scene;
     use super::*;
 
@@ -222,7 +237,7 @@ mod tests {
                 let middle = pixel(&picture, stage, 250, 224);
                 assert_eq!(middle.a, 255);
                 assert!(contrast(middle, text) >= 4.5, "{grey} dark={dark}: {middle:?} {}", contrast(middle, text));
-                assert!((seen.unwrap() - f32::from(grey) / 255.0).abs() < 0.02);
+                assert!((seen.unwrap().average - f32::from(grey) / 255.0).abs() < 0.02);
             }
         }
     }

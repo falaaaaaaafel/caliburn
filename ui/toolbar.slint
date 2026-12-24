@@ -1,20 +1,21 @@
 import { Theme, Icons, IconButton, Motion } from "theme.slint";
 import { Shell } from "state.slint";
 import { SiteIcon } from "tabs.slint";
-import { WindowChrome, WindowControls, TitleDrag } from "windowcontrols.slint";
+import { WindowControls, TitleDrag } from "windowcontrols.slint";
+import { PageColors } from "glass.slint";
 
-// The top of the window when the tabs are at the side: moves the window and holds its buttons.
-export component TitleStrip inherits Rectangle {
+// The top of the window, in the colour of the page's upper edge as if the page went on. The island
+// lies on it. It moves the window and holds its buttons.
+export component TopStrip inherits Rectangle {
     height: 40px;
-    background: Theme.surface;
+    background: PageColors.strip;
     TitleDrag { }
-    Text { text: Shell.title; width: parent.width - 2 * WindowChrome.width - 32px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; color: Theme.on-surface-variant; }
-    WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; }
+    WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; ink: PageColors.ink; }
 }
 
 export component BookmarksBar inherits Rectangle {
     height: 36px;
-    background: Theme.surface;
+    background: PageColors.strip;
     clip: true;
 
     // Drag to reorder: the pill being dragged, and the gap it would land in.
@@ -50,7 +51,7 @@ export component BookmarksBar inherits Rectangle {
             max-width: 190px;
             border-radius: 15px;
             opacity: root.drag-from == i ? 0.45 : 1;
-            background: Theme.on-surface.with-alpha(ta.has-hover && root.drag-from < 0 ? 0.08 : 0);
+            background: PageColors.ink.with-alpha(ta.has-hover && root.drag-from < 0 ? 0.10 : 0);
             animate background { duration: Motion.fast; easing: ease-out; }
             accessible-role: button;
             accessible-label: link.title;
@@ -60,7 +61,7 @@ export component BookmarksBar inherits Rectangle {
                 padding-right: 12px;
                 spacing: 8px;
                 SiteIcon { y: (parent.height - self.height) / 2; icon: link.icon; has-icon: link.has-icon; initial: link.initial; }
-                Text { text: link.title; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-lg; color: Theme.on-surface; }
+                Text { text: link.title; vertical-alignment: center; overflow: elide; min-width: 0px; font-size: Theme.label-lg; color: PageColors.ink; }
             }
             ta := TouchArea {
                 mouse-cursor: root.drag-from == i ? grabbing : pointer;
@@ -89,8 +90,8 @@ export component BookmarksBar inherits Rectangle {
                 }
             }
             // The drop indicator, in the gap before this pill or after the last one.
-            if root.marking && root.drop-slot == i: Rectangle { x: -2px; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.primary; }
-            if root.marking && pill.last && root.drop-slot == i + 1: Rectangle { x: parent.width; y: 3px; width: 2px; height: parent.height - 6px; background: Theme.primary; }
+            if root.marking && root.drop-slot == i: Rectangle { x: -2px; y: 3px; width: 2px; height: parent.height - 6px; background: PageColors.ink; }
+            if root.marking && pill.last && root.drop-slot == i + 1: Rectangle { x: parent.width; y: 3px; width: 2px; height: parent.height - 6px; background: PageColors.ink; }
         }
     }
 }
