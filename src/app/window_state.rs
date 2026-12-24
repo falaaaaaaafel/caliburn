@@ -23,6 +23,15 @@ impl WindowState {
         Self { width: fix(self.width, MIN.0, DEFAULT.width), height: fix(self.height, MIN.1, DEFAULT.height), maximized: self.maximized }
     }
 
+    /// The address bar is at the bottom edge: a window that reaches below the screen hides it. The state
+    /// to change to if no screen has room for this one.
+    pub fn fitted(self, screens: &[(f32, f32)]) -> Option<Self> {
+        let (width, height) = screens.iter().copied().max_by(|a, b| (a.0 * a.1).total_cmp(&(b.0 * b.1)))?;
+        let fits = screens.iter().any(|screen| self.width <= screen.0 && self.height <= screen.1);
+        // Restored from maximized, it is a little smaller than the screen.
+        (!fits).then(|| Self { width: self.width.min(width * 0.9), height: self.height.min(height * 0.9), maximized: true })
+    }
+
     /// Parse stored JSON; `None` when absent or damaged.
     pub fn parse(text: &str) -> Option<Self> {
         serde_json::from_str::<Self>(text).ok().map(Self::clamped)
@@ -63,5 +72,15 @@ mod tests {
         assert_eq!(WindowState::load(None), DEFAULT);
         assert_eq!(WindowState::load(Some("not json")), DEFAULT);
         assert_eq!(WindowState::load(Some(r#"{"width":1200,"height":800}"#)), WindowState { width: 1200.0, height: 800.0, maximized: false });
+    }
+
+    #[test]
+    fn the_window_fits_the_screen() {
+        let laptop = DEFAULT.fitted(&[(1366.0, 768.0)]).unwrap();
+        assert!(laptop.maximized && laptop.width < 1366.0 && laptop.height < 768.0);
+        assert_eq!(DEFAULT.fitted(&[(1920.0, 1080.0)]), None);
+        assert_eq!(DEFAULT.fitted(&[(1366.0, 768.0), (1920.0, 1080.0)]), None, "there is room on the other screen");
+        assert_eq!(DEFAULT.fitted(&[]), None, "nothing is known");
+        assert_eq!(laptop.fitted(&[(1366.0, 768.0)]), None);
     }
 }

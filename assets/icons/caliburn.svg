@@ -1,83 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>Caliburn</title>
   <defs>
-    <linearGradient id="caliburn-surface" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#2f2b3a"/>
-      <stop offset="1" stop-color="#121017"/>
+    <linearGradient id="caliburn-night" x1="0.1" y1="1" x2="0.9" y2="0">
+      <stop offset="0" stop-color="#0b1030"/>
+      <stop offset="0.55" stop-color="#2a2f8f"/>
+      <stop offset="1" stop-color="#5b8dff"/>
     </linearGradient>
-    <radialGradient id="caliburn-glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#cfbcff" stop-opacity="0.34"/>
-      <stop offset="1" stop-color="#cfbcff" stop-opacity="0"/>
+    <radialGradient id="caliburn-dawn" gradientUnits="userSpaceOnUse" cx="392" cy="120" r="250">
+      <stop offset="0" stop-color="#b8f1ff" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#7fc4ff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#7fc4ff" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="caliburn-beam" gradientUnits="userSpaceOnUse" x1="40" y1="352" x2="170" y2="282">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
-      <stop offset="1" stop-color="#ffffff"/>
+    <linearGradient id="caliburn-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="0.4" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="0.7" stop-color="#ffffff" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.45"/>
     </linearGradient>
-    <linearGradient id="caliburn-ray0" gradientUnits="userSpaceOnUse" x1="296" y1="246" x2="446" y2="214">
-      <stop offset="0" stop-color="#ffb4ab"/>
-      <stop offset="1" stop-color="#ffb4ab" stop-opacity="0.3"/>
+    <linearGradient id="caliburn-edge" gradientUnits="userSpaceOnUse" x1="256" y1="30" x2="256" y2="330">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cfe2ff"/>
     </linearGradient>
-    <linearGradient id="caliburn-ray1" gradientUnits="userSpaceOnUse" x1="302" y1="259" x2="458" y2="262">
-      <stop offset="0" stop-color="#ffb77c"/>
-      <stop offset="1" stop-color="#ffb77c" stop-opacity="0.3"/>
+    <linearGradient id="caliburn-shade" gradientUnits="userSpaceOnUse" x1="256" y1="30" x2="256" y2="330">
+      <stop offset="0" stop-color="#c9e6ff"/>
+      <stop offset="1" stop-color="#7d9cf5"/>
     </linearGradient>
-    <linearGradient id="caliburn-ray2" gradientUnits="userSpaceOnUse" x1="308" y1="272" x2="460" y2="310">
-      <stop offset="0" stop-color="#f6e388"/>
-      <stop offset="1" stop-color="#f6e388" stop-opacity="0.3"/>
-    </linearGradient>
-    <linearGradient id="caliburn-ray3" gradientUnits="userSpaceOnUse" x1="314" y1="285" x2="452" y2="357">
-      <stop offset="0" stop-color="#a6d8a8"/>
-      <stop offset="1" stop-color="#a6d8a8" stop-opacity="0.3"/>
-    </linearGradient>
-    <linearGradient id="caliburn-ray4" gradientUnits="userSpaceOnUse" x1="320" y1="298" x2="436" y2="402">
-      <stop offset="0" stop-color="#9ecaff"/>
-      <stop offset="1" stop-color="#9ecaff" stop-opacity="0.3"/>
-    </linearGradient>
-    <linearGradient id="caliburn-ray5" gradientUnits="userSpaceOnUse" x1="326" y1="311" x2="414" y2="444">
-      <stop offset="0" stop-color="#cfbcff"/>
-      <stop offset="1" stop-color="#cfbcff" stop-opacity="0.3"/>
-    </linearGradient>
-    <linearGradient id="caliburn-facet-light" x1="0" y1="0" x2="0.4" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
-    </linearGradient>
-    <linearGradient id="caliburn-facet-dark" x1="0" y1="0" x2="0.3" y2="1">
-      <stop offset="0" stop-color="#e8ddff" stop-opacity="0.26"/>
-      <stop offset="1" stop-color="#b69df8" stop-opacity="0.10"/>
+    <linearGradient id="caliburn-hilt" gradientUnits="userSpaceOnUse" x1="160" y1="330" x2="352" y2="480">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#a9bcff"/>
     </linearGradient>
   </defs>
-
-  <!-- Continuous-corner squircle tile -->
-  <path d="M256 24C428 24 488 84 488 256C488 428 428 488 256 488C84 488 24 428 24 256C24 84 84 24 256 24Z" fill="url(#caliburn-surface)"/>
-
-  <g>
-    <circle cx="232" cy="250" r="210" fill="url(#caliburn-glow)"/>
-
-    <!-- Incoming white light -->
-    <path d="M30 360L166 281" stroke="url(#caliburn-beam)" stroke-width="16" stroke-linecap="round"/>
-
-    <!-- Spectrum: separate Material You tonal rays fanning out of the right face -->
-    <g stroke-width="15" stroke-linecap="round" fill="none">
-      <path d="M296 246L446 214" stroke="url(#caliburn-ray0)"/>
-      <path d="M302 259L458 262" stroke="url(#caliburn-ray1)"/>
-      <path d="M308 272L460 310" stroke="url(#caliburn-ray2)"/>
-      <path d="M314 285L452 357" stroke="url(#caliburn-ray3)"/>
-      <path d="M320 298L436 402" stroke="url(#caliburn-ray4)"/>
-      <path d="M326 311L414 444" stroke="url(#caliburn-ray5)"/>
-    </g>
-
-    <!-- Light travelling through the glass -->
-    <path d="M166 273L164 289L326 311L296 246Z" fill="#ffffff" fill-opacity="0.30"/>
-
-    <!-- Faceted glass caliburn: lit left facet, tinted right facet, bright ridge -->
-    <g stroke-linejoin="round">
-      <path d="M236 120L104 376L266 376Z" fill="url(#caliburn-facet-light)"/>
-      <path d="M236 120L266 376L370 376Z" fill="url(#caliburn-facet-dark)"/>
-      <path d="M236 120L370 376L104 376Z" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="9"/>
-      <path d="M236 132L264 368" stroke="#ffffff" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round"/>
-    </g>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#caliburn-night)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#caliburn-dawn)"/>
+  <g transform="rotate(45 256 256)">
+    <path d="M256 34 L224 92 V336 H256 Z" fill="url(#caliburn-edge)"/>
+    <path d="M256 34 L288 92 V336 H256 Z" fill="url(#caliburn-shade)"/>
+    <rect x="164" y="330" width="184" height="34" rx="17" fill="url(#caliburn-hilt)"/>
+    <rect x="238" y="358" width="36" height="74" rx="10" fill="#dbe5ff"/>
+    <circle cx="256" cy="448" r="28" fill="url(#caliburn-hilt)"/>
   </g>
-
-  <!-- Hairline rim -->
-  <path d="M256 24C428 24 488 84 488 256C488 428 428 488 256 488C84 488 24 428 24 256C24 84 84 24 256 24Z" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+  <rect x="26" y="26" width="460" height="460" rx="110" fill="none" stroke="url(#caliburn-rim)" stroke-width="4"/>
 </svg>

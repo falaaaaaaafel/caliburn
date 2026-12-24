@@ -9,7 +9,7 @@ use slint::winit_030::winit::event::{ElementState, Ime, KeyEvent, MouseScrollDel
 use slint::winit_030::winit::keyboard::{Key, ModifiersState, NamedKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 
-use super::{App, on_ui_thread, windows};
+use super::{App, later, on_ui_thread, windows};
 use crate::cef_engine::input::{self, Button, CONTROL, SHIFT};
 use crate::system::clipboard;
 use crate::ui::{Popover, Shell};
@@ -205,6 +205,9 @@ impl App {
 
     fn window_event(&self, event: &WindowEvent) -> EventResult {
         self.file_drag_event(event);
+        if !self.fitted.replace(true) {
+            later(Duration::ZERO, App::fit_screen);
+        }
         match event {
             WindowEvent::ModifiersChanged(modifiers) => self.input.borrow_mut().modifiers = modifiers.state(),
             WindowEvent::Focused(focused) => {

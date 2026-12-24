@@ -1,0 +1,90 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer change makes the checks of the one before pointless.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CEF_PATH: ${{ github.workspace }}/target/cef
+
+jobs:
+  check:
+    name: Tests, attacks and memory
+    # Newer Ubuntu runners forbid the user namespaces that Chromium's sandbox is made of.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config clang dbus libnss3-tools openssl \
+            libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev \
+            libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev libatspi2.0-dev libcups2-dev \
+            libgbm-dev libdrm-dev libpango1.0-dev libcairo2-dev libasound2-dev libxcomposite-dev \
+            libxdamage-dev libxrandr-dev libxfixes-dev libxext-dev libglib2.0-dev libdbus-1-dev \
+            libudev-dev libexpat1-dev libgl1-mesa-dev libegl1-mesa-dev \
+            xvfb xdotool ffmpeg imagemagick
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Cache the CEF runtime
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target/cef
+          key: cef-${{ runner.os }}-${{ hashFiles('build.rs', 'Cargo.lock') }}
+
+      - name: Lint
+        run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
+          shellcheck scripts/*.sh packaging/portable/*.sh packaging/caliburn.install
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Unit tests
+        run: dbus-run-session -- cargo test --release --locked
+
+      - name: Attack Caliburn
+        run: |
+          echo "127.0.0.1 stranger.example tracker.example plain.example impostor.example" | sudo tee -a /etc/hosts
+          tests/attacks/run.py target/release/caliburn --json attacks.json --screenshots shots/attacks
+
+      - name: Fit into 2 GB
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus
+          tests/memory/run.py target/release/caliburn --json memory.json --screenshots shots/memory
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: results
+          path: |
+            attacks.json
+            memory.json
+            shots
+          retention-days: 14

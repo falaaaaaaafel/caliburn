@@ -137,6 +137,8 @@ pub struct App {
     gl_ready: Cell<bool>,
     extensions_ready: Cell<bool>,
     ready: Cell<bool>,
+    /// The window was compared with the screen.
+    fitted: Cell<bool>,
     session_pending: Cell<bool>,
     quitting: Cell<bool>,
     /// Addresses from the command line or another start, until pages can be opened.
@@ -265,6 +267,7 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         gl_ready: Cell::new(false),
         extensions_ready: Cell::new(extensions_ready),
         ready: Cell::new(false),
+        fitted: Cell::new(false),
         session_pending: Cell::new(false),
         quitting: Cell::new(false),
         waiting_urls: RefCell::new(url.into_iter().collect()),
@@ -810,6 +813,25 @@ impl App {
         let window = self.ui.window();
         window.set_size(slint::LogicalSize::new(state.width, state.height));
         if state.maximized {
+            window.set_maximized(true);
+        }
+    }
+
+    /// Make a window that is larger than the screen fit. The screens are known once the window exists.
+    fn fit_screen(&self) {
+        use slint::winit_030::WinitWindowAccessor;
+        let screens = self.ui.window().with_winit_window(|window| {
+            let sizes = window.available_monitors().map(|screen| screen.size().to_logical::<f32>(screen.scale_factor()));
+            sizes.filter(|size| size.width > 0.0 && size.height > 0.0).map(|size| (size.width, size.height)).collect::<Vec<_>>()
+        });
+        let window = self.ui.window();
+        let size = window.size().to_logical(window.scale_factor());
+        let now = window_state::WindowState { width: size.width, height: size.height, maximized: window.is_maximized() };
+        if now.maximized || window.is_fullscreen() {
+            return;
+        }
+        if let Some(state) = now.fitted(&screens.unwrap_or_default()) {
+            window.set_size(slint::LogicalSize::new(state.width, state.height));
             window.set_maximized(true);
         }
     }

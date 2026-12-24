@@ -1,0 +1,119 @@
+"""A real Caliburn on a profile, a screen and a session bus of its own, for the tests in this folder."""
+
+import http.server
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+LOOPBACK = "127.0.0.1"
+
+
+def serve(handler, port=0, context=None):
+    """Serve pages from this computer in the background. Returns the port."""
+    server = http.server.ThreadingHTTPServer((LOOPBACK, port), handler)
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_port
+
+
+def wait(condition, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+class Caliburn:
+    def __init__(self, program, name, own_screen=False):
+        if os.geteuid() == 0:
+            sys.exit("run this as a normal user: Chromium's sandbox does not work as root")
+        self.program = str(program.resolve())
+        # A command that starts another one, given after it.
+        self.wrapper = []
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix=f"caliburn-{name}-"))
+        self.home = self.work / "home"
+        folders = {f"XDG_{kind}": self.home / kind.lower() for kind in ["CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "RUNTIME_DIR"]}
+        for folder in folders.values():
+            folder.mkdir(parents=True, mode=0o700)
+        self.data = folders["XDG_DATA_HOME"]
+        # Without the proxy of this computer: the pages are here.
+        self.environment = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        self.environment |= {"HOME": str(self.home)} | {k: str(v) for k, v in folders.items()}
+        self.log = open(self.work / "caliburn.log", "w+")
+        self.browser = self.screen = None
+        if own_screen:
+            self.environment.pop("DISPLAY", None)
+            self.environment.pop("WAYLAND_DISPLAY", None)
+        if not self.environment.get("DISPLAY") and not self.environment.get("WAYLAND_DISPLAY"):
+            read, write = os.pipe()
+            self.screen = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1366x768x24"], pass_fds=[write], stderr=subprocess.DEVNULL)
+            self.environment["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
+        # Everything on one bus, so that a second start finds the first.
+        self.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, env=self.environment, text=True)
+        self.environment["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
+
+    def start(self, url):
+        self.browser = subprocess.Popen([*self.wrapper, self.program, url], env=self.environment, stdout=self.log, stderr=self.log, start_new_session=True)
+
+    def open(self, url):
+        """Open an address in the running browser."""
+        subprocess.run([self.program, url], env=self.environment, stdout=self.log, stderr=self.log, timeout=20)
+
+    def click(self, x, y):
+        """Click into the window, which fills a screen of its own."""
+        subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], env=self.environment, check=True)
+
+    def shot(self, folder, name):
+        if folder and shutil.which("import"):
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["import", "-window", "root", str(folder / f"{name}.png")], env=self.environment)
+
+    def last_words(self):
+        self.log.seek(0)
+        return self.log.read()[-3000:]
+
+    def processes(self):
+        """Command line and status of the browser and everything it started."""
+        everything = {}
+        for entry in pathlib.Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    everything[int(entry.name)] = ((entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(), (entry / "status").read_text())
+                except OSError:
+                    pass
+        parent = {pid: int(re.search(r"PPid:\s*(\d+)", status)[1]) for pid, (_, status) in everything.items()}
+        found = {self.browser.pid}
+        while more := {pid for pid, above in parent.items() if above in found} - found:
+            found |= more
+        return {pid: everything[pid] for pid in found if pid in everything}
+
+    def close(self, keep=None):
+        """End everything this test started. `keep` is a folder for the browser's messages."""
+        if self.browser and self.browser.poll() is None:
+            os.killpg(self.browser.pid, signal.SIGTERM)
+        for process in (self.bus, self.screen):
+            if process and process.poll() is None:
+                process.terminate()
+        time.sleep(0.5)
+        if keep:
+            keep.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.work / "caliburn.log", keep)
+        self.log.close()
+        shutil.rmtree(self.work, ignore_errors=True)
+
+
+def pages(processes):
+    """The processes that run pages. Chromium forks them from a small process and leaves its name on
+    them: they are the ones without children."""
+    parents = {int(re.search(r"PPid:\s*(\d+)", status)[1]) for _, status in processes.values()}
+    return [pid for pid, (line, _) in processes.items() if "--type=zygote" in line and "--no-zygote-sandbox" not in line and pid not in parents]

@@ -140,7 +140,7 @@ wrap_client! {
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(Files::new()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(Find::new(self.view.clone())) }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new(self.view.clone())) }
-        fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new()) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(Downloads::new(self.view.clone())) }
     }
 }
 
@@ -340,6 +340,10 @@ wrap_display_handler! {
             let Some(urls) = icon_urls else { return };
             let urls: Vec<String> = std::mem::take(urls).into_iter().map(|u| u.to_string()).collect();
             emit(EngineEvent::FaviconUrls { view: self.view.id, urls });
+        }
+
+        fn on_media_access_change(&self, _browser: Option<&mut Browser>, has_video_access: i32, has_audio_access: i32) {
+            self.view.records.store(has_video_access == 1 || has_audio_access == 1, Ordering::Relaxed);
         }
 
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
@@ -934,7 +938,9 @@ wrap_permission_handler! {
 }
 
 wrap_download_handler! {
-    struct Downloads;
+    struct Downloads {
+        view: View,
+    }
 
     impl DownloadHandler {
         fn can_download(&self, _browser: Option<&mut Browser>, url: Option<&CefString>, method: Option<&CefString>) -> i32 {
@@ -948,6 +954,7 @@ wrap_download_handler! {
         ) -> i32 {
             let (Some(item), Some(callback)) = (download_item, callback) else { return 0 };
             let page = browser.and_then(|b| b.main_frame()).map(|f| text(f.url())).unwrap_or_default();
+            lock(&self.view.downloading).insert(item.id());
             services::get().downloads.begin(item, &opt_text(suggested_name), &page, callback);
             1
         }
@@ -956,6 +963,9 @@ wrap_download_handler! {
             &self, _browser: Option<&mut Browser>, download_item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>,
         ) {
             if let (Some(item), Some(callback)) = (download_item, callback) {
+                if item.is_complete() == 1 || item.is_canceled() == 1 || item.is_interrupted() == 1 {
+                    lock(&self.view.downloading).remove(&item.id());
+                }
                 services::get().downloads.updated(item, callback);
                 emit(EngineEvent::DownloadsChanged);
             }

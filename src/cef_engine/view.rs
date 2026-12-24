@@ -1,5 +1,6 @@
 //! One web page: a windowless CEF browser, its frames and its content bridge.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -64,6 +65,10 @@ pub struct Inner {
     pub left_down: AtomicBool,
     /// The last click or key press in the page.
     pub touched: Mutex<Option<Instant>>,
+    /// The downloads that Chromium runs for this page, by its own numbers. They end with the page.
+    pub downloading: Mutex<HashSet<u32>>,
+    /// The page has the camera, the microphone or the screen.
+    pub records: AtomicBool,
     /// The page took the last drag position as a target.
     pub drag_accepted: AtomicBool,
     width: AtomicI32,
@@ -127,6 +132,8 @@ impl View {
             dragging: Mutex::default(),
             left_down: AtomicBool::new(false),
             touched: Mutex::default(),
+            downloading: Mutex::default(),
+            records: AtomicBool::new(false),
             drag_accepted: AtomicBool::new(false),
             width: AtomicI32::new(geometry.width.max(1)),
             height: AtomicI32::new(geometry.height.max(1)),

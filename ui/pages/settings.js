@@ -54,7 +54,7 @@ function general() {
     row("Connections per file", "Large files are fetched in this many parts at once, if the server allows it.", number(d.segments, 1, 16, "Connections per file", (n) => change({ downloads: { segments: n } }))),
     row("Large files at once", "Further ones wait for their turn.", number(d.max_active, 1, 10, "Large files at once", (n) => change({ downloads: { max_active: n } })))),
   h("h2", {}, "Performance"), card(
-    flag("tabs", "tab_sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return.", "general"),
+    flag("tabs", "tab_sleep_enabled", "Put unused tabs to sleep", "Frees their memory. They load again when you return. With 2 GB of memory or less they sleep as soon as you leave them.", "general"),
     row("Sleep after (minutes)", "Choose 1–1,440 minutes. Pinned tabs and tabs playing audio stay awake.", timeout),
     flag("engine", "hardware_acceleration", "Use the graphics card", reloadNote)),
   h("h2", {}, "Protected content"), widevine()];

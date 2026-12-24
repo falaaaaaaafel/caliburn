@@ -15,6 +15,8 @@ cargo test <name_substring>    # one unit test (no lib target, so no --lib)
 cargo test --test segmented_download <name>   # one download-engine integration test
 cargo test -- --ignored        # the test that needs the network
 dbus-run-session -- cargo test --release --locked   # what CI runs
+tests/attacks/run.py target/debug/caliburn          # hostile pages against a real Caliburn
+tests/memory/run.py target/release/caliburn         # a video and more tabs in 1100 MB
 ```
 
 - **Do not run `cargo fmt`.** The code is deliberately written wider than rustfmt's defaults and there is no rustfmt config; it would rewrite most of the tree.
@@ -67,6 +69,10 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 - In `app/`, `RefCell`s follow: borrow, copy out, release, then call into the UI or elsewhere.
 - Change settings through `set_config` / `update_config`, which persist and apply them live. A new setting needs a serde default and, if bounded, a clamp in `Config::normalized`.
 - Storage is SQLite (`<profile>/caliburn.db`); raise `SCHEMA_VERSION` in `storage/db.rs` when the schema changes.
+
+### Memory
+
+`system/memory.rs` tells how much room there is (`Room`), from the computer's memory or from the limit of the control group Caliburn runs in. With 2 GB hidden tabs sleep after 20 seconds, when the memory is almost used up at once, else after the time in the settings (`app/tabs.rs`). A tab with sound, a call, a recording, a download or a half-filled form stays awake. After a change that costs memory run `tests/memory/run.py` with a release build.
 
 ### UI
 

@@ -1,15 +1,17 @@
 //! Opening, closing, showing, splitting and sleeping tabs.
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model};
 
 use super::strip::{self, SavedTab, Tab, TabId};
 use super::{App, Closed, NEW_TAB, address, in_browser, later, on_view};
-use crate::cef_engine::view::{Geometry, ViewKind};
+use crate::cef_engine::view::{Geometry, ViewKind, lock};
 use crate::cef_engine::{View, ViewId};
 use crate::config::Tabs;
 use crate::services;
+use crate::system::memory::{Memory, Room};
 use crate::ui::{Frame, Popover, TabDrag};
 
 const CLOSED_LIMIT: usize = 30;
@@ -20,9 +22,25 @@ const HAS_INPUT: &str = "Array.from(document.querySelectorAll('input,textarea'))
     (/^(text|search|email|url|tel|number|password|)$/.test(e.type) || e.tagName === 'TEXTAREA') && e.value !== e.defaultValue) \
     || !!document.querySelector('[contenteditable=true]:focus')";
 
-fn idle_for_sleep(tab: &Tab, settings: &Tabs) -> bool {
-    settings.tab_sleep_enabled && !tab.pinned && !tab.loading && !tab.closing
-        && tab.last_used.elapsed() > Duration::from_secs(u64::from(settings.tab_sleep_timeout_minutes) * 60)
+/// How often tabs are looked at. Pages fill a small memory within seconds.
+fn sleep_round() -> Duration {
+    Duration::from_secs(if room() == Room::Plenty { 10 } else { 2 })
+}
+
+/// Is there room for tabs that nobody looks at?
+fn room() -> Room {
+    Memory::now().map_or(Room::Plenty, Memory::room)
+}
+
+fn idle_for_sleep(tab: &Tab, settings: &Tabs, room: Room) -> bool {
+    let chosen = Duration::from_secs(u64::from(settings.tab_sleep_timeout_minutes) * 60);
+    let still = !tab.closing && (!tab.loading || room == Room::Short);
+    settings.tab_sleep_enabled && !tab.pinned && still && tab.last_used.elapsed() > room.rest_after(chosen)
+}
+
+/// A call, music or a download must not end because nobody looks at the page.
+fn is_busy(view: &View) -> bool {
+    view.records.load(Ordering::Relaxed) || !lock(&view.downloading).is_empty() || services::get().media.is_audible(view.id)
 }
 
 impl App {
@@ -75,7 +93,7 @@ impl App {
         let scale = self.ui.window().scale_factor();
         let mut out = Frame::default();
         let newest = view.surface.frame();
-        let painted = crate::cef_engine::view::lock(&view.painted).take();
+        let painted = lock(&view.painted).take();
         self.glass_page(surface, newest.clone(), painted);
         if let Some(frame) = newest {
             out.page = frame.image();
@@ -214,7 +232,8 @@ impl App {
         if active || self.strip.borrow().active_tab().is_none() {
             self.select(id);
         } else {
-            if sleeping && self.ready.get() {
+            // Where there is no room it loads once somebody looks at it.
+            if sleeping && self.ready.get() && room() != Room::Short {
                 self.load_in_background(id);
             }
             self.sync();
@@ -288,6 +307,10 @@ impl App {
         if changed {
             // The bar keeps its text while it has the focus; now it has not.
             later(Duration::ZERO, App::sync_page);
+            // The next page is about to need what the last one holds.
+            if room() == Room::Short {
+                later(Duration::ZERO, App::let_tabs_sleep);
+            }
         }
     }
 
@@ -508,7 +531,7 @@ impl App {
     // ---------------- Sleeping ----------------
 
     pub(super) fn start_sleep_timer(&self) {
-        later(Duration::from_secs(30), |app| {
+        later(sleep_round(), |app| {
             app.let_tabs_sleep();
             app.choose_glass(app.services.config().appearance.glass);
             app.start_sleep_timer();
@@ -520,14 +543,14 @@ impl App {
         if !config.tabs.tab_sleep_enabled {
             return;
         }
-        let shown = self.shown.borrow().clone();
+        let (shown, room) = (self.shown.borrow().clone(), room());
         let tired: Vec<TabId> = self
             .strip
             .borrow()
             .tabs
             .iter()
-            .filter(|t| idle_for_sleep(t, &config.tabs))
-            .filter(|t| t.view.as_ref().is_some_and(|v| !shown.contains(&v.id) && !self.services.media.is_audible(v.id)))
+            .filter(|t| idle_for_sleep(t, &config.tabs, room))
+            .filter(|t| t.view.as_ref().is_some_and(|v| !shown.contains(&v.id) && !is_busy(v)))
             .map(|t| t.id)
             .collect();
         tired.into_iter().for_each(|id| self.put_to_sleep(id, false));
@@ -540,13 +563,14 @@ impl App {
         let view_id = view.id;
         view.eval_isolated(format!("[{HAS_INPUT}, scrollX, scrollY]"), move |state| {
             on_view(view_id, move |app| {
+                let Some(view) = app.strip.borrow().get(id).and_then(|t| t.view.clone()) else { return };
                 let state = state.unwrap_or_default();
                 // Visibility, audio and the sleep policy may change during the form check.
-                if app.shown.borrow().contains(&view_id) || (!forced && (state[0] == true || app.services.media.is_audible(view_id))) {
+                if app.shown.borrow().contains(&view_id) || (!forced && (state[0] == true || is_busy(&view))) {
                     return;
                 }
                 let view = app.strip.borrow_mut().get_mut(id).and_then(|tab| {
-                    if tab.view.as_ref()?.id != view_id || (!forced && !idle_for_sleep(tab, &app.services.config().tabs)) {
+                    if tab.view.as_ref()?.id != view_id || (!forced && !idle_for_sleep(tab, &app.services.config().tabs, room())) {
                         return None;
                     }
                     tab.scroll = state[1].as_f64().zip(state[2].as_f64()).filter(|s| *s != (0.0, 0.0));
@@ -609,20 +633,30 @@ mod tests {
         let mut tab = Tab::new("https://example.test");
         tab.last_used -= Duration::from_secs(20 * 60);
         let mut settings = Tabs::default();
-        assert!(!idle_for_sleep(&tab, &settings));
+        assert!(!idle_for_sleep(&tab, &settings, Room::Plenty));
         settings.tab_sleep_timeout_minutes = 15;
-        assert!(idle_for_sleep(&tab, &settings));
+        assert!(idle_for_sleep(&tab, &settings, Room::Plenty));
         settings.tab_sleep_enabled = false;
-        assert!(!idle_for_sleep(&tab, &settings));
+        assert!(!idle_for_sleep(&tab, &settings, Room::Plenty));
         settings.tab_sleep_enabled = true;
-        assert!(idle_for_sleep(&tab, &settings));
+        assert!(idle_for_sleep(&tab, &settings, Room::Plenty));
         settings.tab_sleep_timeout_minutes = 60;
-        assert!(!idle_for_sleep(&tab, &settings));
+        assert!(!idle_for_sleep(&tab, &settings, Room::Plenty));
         settings.tab_sleep_timeout_minutes = 5;
         tab.pinned = true;
-        assert!(!idle_for_sleep(&tab, &settings));
+        assert!(!idle_for_sleep(&tab, &settings, Room::Plenty));
         tab.pinned = false;
         tab.last_used = Instant::now();
-        assert!(!idle_for_sleep(&tab, &settings));
+        assert!(!idle_for_sleep(&tab, &settings, Room::Plenty));
+        // The same tab, a moment after the user left it, with less and less memory.
+        tab.last_used -= Duration::from_secs(10);
+        tab.loading = true;
+        assert!(!idle_for_sleep(&tab, &settings, Room::Small));
+        assert!(idle_for_sleep(&tab, &settings, Room::Short));
+        tab.loading = false;
+        tab.last_used -= Duration::from_secs(15);
+        assert!(idle_for_sleep(&tab, &settings, Room::Small) && !idle_for_sleep(&tab, &settings, Room::Plenty));
+        settings.tab_sleep_enabled = false;
+        assert!(!idle_for_sleep(&tab, &settings, Room::Short), "the user said no");
     }
 }

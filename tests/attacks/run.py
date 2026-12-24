@@ -14,20 +14,19 @@ import json
 import os
 import pathlib
 import re
-import shutil
-import signal
 import socket
 import ssl
 import subprocess
 import sys
-import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from harness import LOOPBACK, Caliburn, pages as page_processes, serve, wait
 
 HOSTS = ["stranger.example", "tracker.example", "plain.example", "impostor.example"]
 HTTPS, IMPOSTOR, HTTP = 8943, 8944, 8931
 HERE = pathlib.Path(__file__).resolve().parent
-LOOPBACK = "127.0.0.1"
 
 reports, requests, lock = {}, [], threading.Lock()
 
@@ -56,13 +55,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
 
-def serve(port, context=None):
-    server = http.server.ThreadingHTTPServer((LOOPBACK, port), Handler)
-    if context:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
-
 def certificates(work, home):
     """One certificate for the test names that only this run's home folder trusts, and one that nobody does."""
     run = lambda *command: subprocess.run(command, check=True, capture_output=True, cwd=work)
@@ -84,22 +76,6 @@ def certificates(work, home):
         yield context
 
 
-def processes(root):
-    """Command line and status of the browser and everything it started."""
-    everything = {}
-    for entry in pathlib.Path("/proc").iterdir():
-        if entry.name.isdigit():
-            try:
-                everything[int(entry.name)] = ((entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(), (entry / "status").read_text())
-            except OSError:
-                pass
-    parent = {pid: int(re.search(r"PPid:\s*(\d+)", status)[1]) for pid, (_, status) in everything.items()}
-    found = {root}
-    while more := {pid for pid, above in parent.items() if above in found} - found:
-        found |= more
-    return {pid: everything[pid] for pid in found if pid in everything}
-
-
 def handles(pid):
     """What the open files of a process are."""
     found = set()
@@ -111,58 +87,23 @@ def handles(pid):
     return found
 
 
-def wait(condition, seconds):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if condition():
-            return True
-        time.sleep(0.2)
-    return False
-
-
 def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("caliburn", type=pathlib.Path)
     options.add_argument("--json", type=pathlib.Path)
     options.add_argument("--screenshots", type=pathlib.Path)
     options = options.parse_args()
-    if os.geteuid() == 0:
-        sys.exit("run this as a normal user: Chromium's sandbox does not work as root")
     for host in HOSTS:
         try:
             assert socket.gethostbyname(host) == LOOPBACK
         except (OSError, AssertionError):
             sys.exit(f"add this line to /etc/hosts first:\n{LOOPBACK} {' '.join(HOSTS)}")
 
-    work = pathlib.Path(tempfile.mkdtemp(prefix="caliburn-attacks-"))
-    home = work / "home"
-    folders = {f"XDG_{name}": home / name.lower() for name in ["CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "RUNTIME_DIR"]}
-    for folder in folders.values():
-        folder.mkdir(parents=True, mode=0o700)
-    # Without the proxy of this computer: the pages are here.
-    inherited = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
-    environment = inherited | {"HOME": str(home)} | {k: str(v) for k, v in folders.items()}
-    for port, context in zip((HTTPS, IMPOSTOR), certificates(work, home)):
-        serve(port, context)
-    serve(HTTP)
-
-    display = None
-    if not environment.get("DISPLAY") and not environment.get("WAYLAND_DISPLAY"):
-        read, write = os.pipe()
-        display = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1366x768x24"], pass_fds=[write], stderr=subprocess.DEVNULL)
-        environment["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
-
-    program = str(options.caliburn.resolve())
-    log = open(work / "caliburn.log", "w+")
-    # Everything on one bus, so that a second start finds the first.
-    bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, env=environment, text=True)
-    environment["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
-    environment.pop("WAYLAND_DISPLAY", None) if display else None
-
-    def shot(name):
-        if options.screenshots and shutil.which("import"):
-            options.screenshots.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["import", "-window", "root", str(options.screenshots / f"{name}.png")], env=environment)
+    caliburn = Caliburn(options.caliburn, "attacks")
+    for port, context in zip((HTTPS, IMPOSTOR), certificates(caliburn.work, caliburn.home)):
+        serve(Handler, port, context)
+    serve(Handler, HTTP)
+    goto, shot = caliburn.open, lambda name: caliburn.shot(options.screenshots, name)
 
     results = []
 
@@ -170,14 +111,12 @@ def main():
         results.append({"name": name, "passed": bool(passed), "detail": str(detail)})
         print(("ok      " if passed else "FAILED  ") + name + (f"  ({detail!r:.300})" if not passed else ""), flush=True)
 
-    browser = subprocess.Popen([program, f"https://stranger.example:{HTTPS}/attack.html"], env=environment, stdout=log, stderr=log, start_new_session=True)
-    goto = lambda url: subprocess.run([program, url], env=environment, stdout=log, stderr=log, timeout=20)
     try:
         started = time.monotonic()
+        caliburn.start(f"https://stranger.example:{HTTPS}/attack.html")
         if not wait(lambda: f"stranger.example:{HTTPS}" in reports, 60):
             shot("no-report")
-            log.seek(0)
-            sys.exit(f"the first page never reported; requests: {requests}\n{log.read()[-3000:]}")
+            sys.exit(f"the first page never reported; requests: {requests}\n{caliburn.last_words()}")
         first = time.monotonic() - started
         shot("stranger")
         goto(f"http://localhost:{HTTP}/attack.html")
@@ -203,15 +142,13 @@ def main():
         check("a page cannot tell that this is Caliburn", not page["names"] and "aliburn" not in page["agent"], page["names"] + " " + page["agent"])
         check("nothing was asked for over http", not [r for r in requests if r[0] == HTTP and "plain" in r[1]], requests)
 
-        alive = processes(browser.pid)
+        alive = caliburn.processes()
         lines = {pid: line for pid, (line, _) in alive.items()}
         check("nothing was sent to a server with a false certificate", not [r for r in requests if r[0] == IMPOSTOR], requests)
 
         check("a page cannot open the settings in its own place", "still here" in reports)
 
-        # Chromium forks pages from a small process and leaves its name on them: they are the ones without children.
-        parents = {int(re.search(r"PPid:\s*(\d+)", status)[1]) for _, status in alive.values()}
-        pages = [pid for pid, line in lines.items() if "--type=zygote" in line and "--no-zygote-sandbox" not in line and pid not in parents]
+        pages = page_processes(alive)
         filtered = lambda pid: "Seccomp:\t2" in alive[pid][1]
         spaces = lambda pid: len(re.search(r"NSpid:(.*)", alive[pid][1])[1].split())  # one number per nested process table
         check("every site has a process of its own", len(pages) >= 3, lines)
@@ -226,18 +163,11 @@ def main():
         listening = {row.split()[9] for table in pathlib.Path("/proc/net").glob("tcp*") for row in table.read_text().splitlines()[1:] if row.split()[3] == "0A"}
         mine = [line for pid, line in lines.items() if any(f"socket:[{inode}]" in handles(pid) for inode in listening)]
         check("the browser listens on no port", not mine, mine)
-        open_to_others = [str(p) for p in folders["XDG_DATA_HOME"].rglob("*.db") if any(q.stat().st_mode & 0o077 == 0 for q in [p, *p.parents][:6]) is False]
+        open_to_others = [str(p) for p in caliburn.data.rglob("*.db") if any(q.stat().st_mode & 0o077 == 0 for q in [p, *p.parents][:6]) is False]
         check("no other user can read the profile", not open_to_others, open_to_others)
         print(f"first page ready after {first:.1f} s")
     finally:
-        for process in (browser, bus, display):
-            if process and process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM) if process is browser else process.terminate()
-        time.sleep(0.5)
-        if options.screenshots:
-            shutil.copy(work / "caliburn.log", options.screenshots)
-        log.close()
-        shutil.rmtree(work, ignore_errors=True)
+        caliburn.close(options.screenshots)
     if options.json:
         options.json.write_text(json.dumps(results, indent=1))
     failed = sum(not r["passed"] for r in results)

@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod desktop;
 pub mod favicons;
 pub mod file_drag;
+pub mod memory;
 pub mod net;
 pub mod notifications;
 pub mod polkit;

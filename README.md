@@ -10,6 +10,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 **Safety**
 
+- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn and tries 21 ways to get out, to spy or to track. All 21 are stopped.
 - **No sandbox, no browser.** Where the system does not allow Chromium's sandbox, Caliburn explains how to allow it and does not start. There is no switch to go on without it.
 - **Encryption, or your permission.** Every public site is asked for https. If that fails, Caliburn stops and asks; it never falls back in silence. Your answer counts for that site until you close the browser.
 - **Unknown sites run with less.** Until you bookmark a site, save a login there or say that you trust it, its JavaScript runs without the just-in-time compiler, the part of Chromium that attackers use most. It also may not ask for things like notifications, MIDI or your fonts. Large well-known sites run at full speed from the start.
@@ -26,6 +27,21 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - Menus and panels grow out of the bar's buttons, and every move can be interrupted half way.
 - It costs nothing while nothing moves. On battery or without a graphics card the glass gets simpler by itself; both the glass and the animations can be turned off.
 - Where a page needs its lower edge, such as the text field of a chat, the page ends above the bar.
+
+**2 GB of memory**
+
+- On a computer with 2 GB, only the tab in front stays awake, plus those with sound, a call or a download. The others sleep 20 seconds after you leave them, or at once if the memory runs out. A tab with a half-written text stays awake.
+- [`tests/memory`](tests/memory/run.py) proves it: Caliburn gets 1100 MB, what a light desktop leaves of 2 GB, and no swap.
+
+| In 1100 MB | |
+|---|---|
+| A 720p video and four sleeping tabs | about 610 MB |
+| Most used, while five heavy tabs opened | about 1010 MB |
+| Frames dropped by the video, without a graphics card | none of 299 |
+| A sleeping tab is back after | 0.3 s |
+| Ten more tabs, one after another | all open, nothing ended by Linux |
+
+The pages are made up, but as heavy as real ones. They come from the same computer, so on the internet a tab needs longer to come back. Measured on four cores of a cloud server on 24 December 2026; numbers from a real 2 GB laptop will follow.
 
 **Everyday use**
 
