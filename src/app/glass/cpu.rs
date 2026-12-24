@@ -171,7 +171,7 @@ pub fn draw(scene: &Scene, stage: Stage, pages: &[&Page]) -> (Image, Option<f32>
         };
         *pixel = Rgba8Pixel { r: channel(0), g: channel(1), b: channel(2), a: ((cover + shade * (1.0 - cover)) * 255.0 + 0.5) as u8 };
     }
-    (Image::from_rgba8(picture), (count > 0 && !pages.is_empty()).then(|| light / count as f32))
+    (Image::from_rgba8(picture), (count > 0 && !pages.is_empty()).then_some(light / count as f32))
 }
 
 fn smooth(from: f32, to: f32, v: f32) -> f32 {
