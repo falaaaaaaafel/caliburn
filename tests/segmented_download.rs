@@ -169,6 +169,15 @@ async fn prepare(engine: &Engine, url: &str, dir: &Path, name: &str, segments: u
     target
 }
 
+/// Several files. They are started together afterwards: how long the disk takes for them must not matter.
+async fn prepare_all(engine: &Engine, url: &str, dir: &Path, files: std::ops::Range<u32>, segments: u32) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    for n in files {
+        targets.push(prepare(engine, url, dir, &format!("{n}.bin"), segments).await);
+    }
+    targets
+}
+
 struct Running {
     command: watch::Sender<Command>,
     stats: Arc<Stats>,
@@ -300,13 +309,11 @@ async fn without_ranges_the_download_is_left_to_chromium() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_few_files_transfer_at_once() {
     let (server, url) = serve(server(3 * MIB)).await;
-    server.delay_ms.store(3, Relaxed);
+    // Slow enough that the first two are still at it when the last one has come, on a slow disk, too.
+    server.delay_ms.store(60, Relaxed);
     let (engine, dir) = (engine(2), tempfile::tempdir().unwrap());
-    let mut jobs = Vec::new();
-    for n in 0..10 {
-        let target = prepare(&engine, &url, dir.path(), &format!("{n}.bin"), 2).await;
-        jobs.push((start(&engine, &target, Access::default()), target));
-    }
+    let targets = prepare_all(&engine, &url, dir.path(), 0..10, 2).await;
+    let mut jobs: Vec<_> = targets.into_iter().map(|target| (start(&engine, &target, Access::default()), target)).collect();
     until("two run and eight wait", || jobs.iter().filter(|(job, _)| job.stats.queued.load(Relaxed)).count() == 8).await;
 
     // A waiting job can be canceled without ever starting.
@@ -316,6 +323,7 @@ async fn only_a_few_files_transfer_at_once() {
     assert_eq!(job.outcome.await.unwrap(), Outcome::Canceled);
     assert!(!part_path(&target).exists() && !meta_path(&target).exists() && !target.exists());
 
+    server.delay_ms.store(3, Relaxed);
     for (job, target) in jobs {
         assert_eq!(job.outcome.await.unwrap(), Outcome::Completed(target.clone()));
         assert_complete(&server, &target);
@@ -326,13 +334,10 @@ async fn only_a_few_files_transfer_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_limit_can_change_while_jobs_run() {
     let (server, url) = serve(server(3 * MIB)).await;
-    server.delay_ms.store(5, Relaxed);
+    server.delay_ms.store(60, Relaxed);
     let (engine, dir) = (engine(1), tempfile::tempdir().unwrap());
-    let mut jobs = Vec::new();
-    for n in 0..3 {
-        let target = prepare(&engine, &url, dir.path(), &format!("{n}.bin"), 1).await;
-        jobs.push(start(&engine, &target, Access::default()));
-    }
+    let start_all = |targets: Vec<PathBuf>| targets.iter().map(|target| start(&engine, target, Access::default())).collect::<Vec<_>>();
+    let jobs = start_all(prepare_all(&engine, &url, dir.path(), 0..3, 1).await);
     let waiting = |jobs: &[Running]| jobs.iter().filter(|j| j.stats.queued.load(Relaxed)).count();
     until("one runs", || waiting(&jobs) == 2).await;
     engine.set_max_active(3);
@@ -342,11 +347,7 @@ async fn the_limit_can_change_while_jobs_run() {
     for job in jobs {
         assert!(matches!(job.outcome.await.unwrap(), Outcome::Completed(_)));
     }
-    server.delay_ms.store(5, Relaxed);
-    let mut again = Vec::new();
-    for n in 3..5 {
-        let target = prepare(&engine, &url, dir.path(), &format!("{n}.bin"), 1).await;
-        again.push(start(&engine, &target, Access::default()));
-    }
+    server.delay_ms.store(60, Relaxed);
+    let again = start_all(prepare_all(&engine, &url, dir.path(), 3..5, 1).await);
     until("the lower limit holds", || waiting(&again) == 1 && server.open.load(Relaxed) == 1).await;
 }
