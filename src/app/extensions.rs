@@ -6,9 +6,10 @@ use slint::Model;
 
 use super::prompts::Spec;
 use super::{App, initial, later, model, on_ui_thread};
-use crate::cef_engine::view::{Geometry, ViewKind};
+use crate::cef_engine::view::{Geometry, Start, ViewKind};
 use crate::cef_engine::{View, ViewId};
 use crate::extensions::crx::{self, Info};
+use crate::spaces::SpaceId;
 use crate::system::pictures;
 use crate::ui::{ExtensionButton, Frame, Popover};
 use slint::ComponentHandle;
@@ -32,10 +33,10 @@ pub async fn confirm_extension(info: &Info) -> bool {
 
 impl App {
     pub fn extensions_changed(&self) {
-        let entries = self.services.extensions.entries();
+        let entries = self.services.extensions.entries(self.space());
         let rows = entries
             .iter()
-            .filter(|e| e.record.enabled && e.loaded)
+            .filter(|e| e.record.enabled && e.here.loaded)
             .map(|e| {
                 let icon = e.info.icon.as_ref().and_then(|path| {
                     let key = path.to_string_lossy().into_owned();
@@ -52,7 +53,7 @@ impl App {
                     has_icon: icon.is_some(),
                     icon: icon.unwrap_or_default(),
                     initial: initial(&e.record.name),
-                    badge: e.badge.as_str().into(),
+                    badge: e.here.badge.as_str().into(),
                     pinned: e.record.pinned,
                 }
             })
@@ -60,9 +61,17 @@ impl App {
         self.shell().set_extensions(model(rows));
     }
 
+    /// An extension wants to show its pop-up. It can do that where the user is, and nowhere else.
+    pub fn extension_popup(&self, space: SpaceId, id: &str) {
+        if space == self.space() {
+            self.extension_button(id);
+        }
+    }
+
     /// A toolbar button: show the extension's pop-up, or tell it that it was clicked.
     pub fn extension_button(&self, id: &str) {
-        let Some(entry) = self.services.extensions.get(id).filter(|e| e.loaded) else { return };
+        let space = self.space();
+        let Some(entry) = self.services.extensions.get(space, id).filter(|e| e.here.loaded) else { return };
         let was_open = self.popup.borrow().as_ref().is_some_and(|p| p.current_url().contains(id));
         self.close_popover();
         if was_open {
@@ -72,14 +81,14 @@ impl App {
         match entry.popup_url() {
             Some(url) => {
                 let geometry = Geometry { width: 360, height: 200, scale: self.ui.window().scale_factor() };
-                let view = View::open(ViewKind::ExtensionPopup, &url, geometry, self.id, false);
+                let view = View::open(ViewKind::ExtensionPopup, space, Start { url: &url, ..Start::default() }, geometry, self.id);
                 *self.popup.borrow_mut() = Some(view);
                 self.popup_size(360, 200);
                 self.shell().set_popover(Popover::Extension);
                 self.ui.invoke_focus_page();
                 self.measure_popup();
             }
-            None => self.services.extensions.click(id),
+            None => self.services.extensions.click(space, id),
         }
     }
 
@@ -89,9 +98,9 @@ impl App {
         let (width, height) = self.sizes.get()[0];
         let geometry = Geometry { width: width as i32, height: height as i32, scale: self.ui.window().scale_factor() };
         let mut strip = self.strip.borrow_mut();
-        let active = strip.active;
+        let (active, space) = (strip.active, strip.space());
         if let Some(tab) = strip.get_mut(active).filter(|tab| tab.is_home() && tab.view.is_none()) {
-            tab.view = Some(View::open(ViewKind::Tab, crate::cef_engine::history::home(), geometry, self.id, true));
+            tab.view = Some(View::open(ViewKind::Tab, space, Start { url: crate::cef_engine::history::home(), from_home: true, ..Start::default() }, geometry, self.id));
         }
     }
 

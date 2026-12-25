@@ -238,7 +238,10 @@ pub fn refresh_user_content(view: &View) {
 
 fn install_user_content(view: &View, session: Option<String>) {
     let Some(services) = crate::services::try_get() else { return };
-    for script in services.userscripts.injections().iter() {
+    if !services.spaces.get(view.space).is_some_and(|space| space.extensions) {
+        return;
+    }
+    for script in services.userscripts.injections(view.space).iter() {
         if let Some((world, binding)) = &script.channel {
             call(view, session.clone(), "Runtime.addBinding", json!({ "name": binding, "executionContextName": world }), |_| {});
         }

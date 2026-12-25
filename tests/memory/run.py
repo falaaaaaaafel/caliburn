@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """A video and four more tabs in the memory that a 2 GB laptop has left for its browser.
 
-    tests/memory/run.py target/release/caliburn [--limit 1100] [--json results.json] [--screenshots DIR]
+    tests/memory/run.py target/release/caliburn [--limit 1100] [--spaces] [--json results.json] [--screenshots DIR]
 
 Caliburn runs in a control group that may not use more than `--limit` MB, without swap: if it needs
 more, Linux ends one of its processes and the test fails. The pages are made up, but as heavy as real
 ones; nothing leaves this computer. Needs ffmpeg, xdotool, Xvfb, dbus-daemon and a systemd session.
-Another way into a control group can be given with `--wrap`.
+Another way into a control group can be given with `--wrap`. With `--spaces` the tabs are in three
+spaces, each with storage of its own.
 """
 
 import argparse
@@ -94,12 +95,16 @@ def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("caliburn", type=pathlib.Path)
     options.add_argument("--limit", type=int, default=1100, help="in MB")
+    options.add_argument("--spaces", action="store_true")
     options.add_argument("--wrap", help="a command that starts another one in a control group with the limit")
     options.add_argument("--json", type=pathlib.Path)
     options.add_argument("--screenshots", type=pathlib.Path)
     options = options.parse_args()
 
     caliburn = Caliburn(options.caliburn, "memory", own_screen=True)
+    space_of = {"shop": 2, "mail": 3, "forum": 1} if options.spaces else {}
+    if options.spaces:
+        caliburn.prepare({1: "Personal", 2: "Work", 3: "School"})
     if options.wrap:
         caliburn.wrapper = shlex.split(options.wrap)
     else:
@@ -147,6 +152,9 @@ def main():
 
         threading.Thread(target=watch, daemon=True).start()
         for name, query in list(OTHERS.items())[1:]:
+            if name in space_of:
+                caliburn.press(f"ctrl+alt+{space_of[name]}")
+                time.sleep(0.5)
             caliburn.open(address(name + ".", f"name={name}&{query}"))
             check(f"{name} opens", wait(lambda: seen(name, "ready"), 30))
         caliburn.open(address("", WATCH))

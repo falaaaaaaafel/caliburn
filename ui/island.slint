@@ -11,6 +11,7 @@ import { Shell, Popover, TabRow, RecordingRow } from "state.slint";
 import { TabIcon, TabDrag, TabTouch, DragSlot, DragClock, Place } from "tabs.slint";
 import { Downloads, MediaHub } from "popovers.slint";
 import { Glass, IslandGlass, GlassShape, Plate } from "glass.slint";
+import { Spaces, SpaceSign, SpacePanel, SpaceBar, MovedNotice } from "spaces.slint";
 
 global Look {
     // The strip is 40px high; the island has the same room above and below, and a little more.
@@ -343,6 +344,13 @@ export component Island inherits Rectangle {
         keys.focus();
     }
 
+    // The list of spaces is there. `ringed`: opened with the keyboard, so show where that is.
+    public function focus-spaces(ringed: bool) {
+        root.at = Spaces.at * 2;
+        root.ringed = ringed;
+        keys.focus();
+    }
+
     // ---------------- What there is to show ----------------
     private property <bool> records: Shell.recordings.length > 0;
     private property <bool> plays: Shell.media.length > 0;
@@ -354,10 +362,13 @@ export component Island inherits Rectangle {
         ? (root.plays && root.loads && root.records ? [Sign.refused, Sign.download, Sign.music] : root.plays ? [Sign.refused, Sign.music] : root.loads ? [Sign.refused, Sign.download] : [Sign.refused])
         : (root.plays && root.loads && root.records ? [Sign.download, Sign.music] : root.plays ? [Sign.music] : root.loads ? [Sign.download] : []);
     private property <length> signs-width: root.signs.length * Look.slot;
+    // The sign of the space stands before the tabs.
+    private property <length> lead: Spaces.several && !root.alone ? 29px : 0px;
+    animate lead { duration: Motion.glide; easing: Motion.calm; }
 
     // ---------------- Which shape ----------------
     private property <bool> asks: Shell.alarm.visible;
-    private property <bool> tells: Shell.popover == Popover.recording || (!Shell.app-mode && (Shell.popover == Popover.media || Shell.popover == Popover.downloads));
+    private property <bool> tells: Shell.popover == Popover.recording || (!Shell.app-mode && (Shell.popover == Popover.media || Shell.popover == Popover.downloads || Shell.popover == Popover.spaces || Shell.popover == Popover.moved));
     // The pointer is on it, and has been for a moment.
     private property <bool> awake;
     // A menu of one of its tabs is open.
@@ -369,8 +380,8 @@ export component Island inherits Rectangle {
     changed peeks => { if (!Shell.vertical) { root.peeking = true; peek-rest.start(); peek-rest.restart(); } }
     peek-rest := Timer { interval: 1100ms; running: false; triggered => { self.stop(); root.peeking = false; } }
 
-    private property <bool> is-panel: root.asks || (root.tells && !Shell.cards);
-    private property <bool> is-cards: Shell.cards && !root.asks;
+    private property <bool> is-panel: root.asks || (root.tells && (!Shell.cards || Shell.popover == Popover.spaces));
+    private property <bool> is-cards: Shell.cards && !root.is-panel;
     private property <bool> is-open: !root.is-panel && !Shell.cards && !root.alone && !Shell.vertical
         && (root.awake || root.held || root.peeking || keys.has-focus || TabDrag.phase != 0);
     private property <bool> is-drop: !root.is-panel && !Shell.cards && !root.is-open && (Shell.small || root.alone);
@@ -384,12 +395,12 @@ export component Island inherits Rectangle {
     private property <length> others: root.front-width + 10px;
     private property <int> seated: Shell.vertical ? 0 : max(0, Shell.tab-count - Shell.unseated - 1);
     private property <length> more-at: root.others + root.seated * 27px;
-    private property <length> rest-signs: root.more-at + (Shell.unseated > 0 ? 30px : 0px) + 2px;
+    private property <length> rest-signs: root.lead + root.more-at + (Shell.unseated > 0 ? 30px : 0px) + 2px;
     private property <length> rest-width: root.rest-signs + (root.signs.length > 0 ? root.signs-width + 4px : 3px);
 
     // Open: the buttons and signs, and the row of tabs beside them.
     private property <length> widest: min(min(root.width * 0.76, 980px), root.width - 2 * (root.beside == Sign.none ? 130px : 172px));
-    private property <length> fixed: 12px + root.signs-width + 60px;
+    private property <length> fixed: root.lead + 12px + root.signs-width + 60px;
     private property <int> titled: max(0, Shell.tabs.length - Shell.closing-tabs - Shell.pinned-count - Shell.group-rows);
     private property <length> no-title: Shell.pinned-count * Look.pin + Shell.group-rows * Look.group;
     private property <length> tab-goal: clamp((root.widest - root.fixed - root.no-title) / max(1, root.titled), 114px, 184px);
@@ -402,9 +413,11 @@ export component Island inherits Rectangle {
 
     // Kept by the panel that is open.
     private property <length> panel-width: 360px;
+    // Only there to be measured. Without `x` and `y` its size would limit that of the window.
+    bar-size := SpaceBar { x: 0px; y: 0px; visible: false; }
     private property <length> panel-height: 120px;
 
-    private property <length> w: root.is-panel ? min(root.width - 24px, root.panel-width) : root.is-cards ? 132px
+    private property <length> w: root.is-panel ? min(root.width - 24px, root.panel-width) : root.is-cards ? (Spaces.several ? bar-size.preferred-width : 132px)
         : root.is-open ? root.open-width : root.is-drop ? Look.drop : root.rest-width;
     private property <length> h: root.is-panel ? min(root.height - 80px, root.panel-height) : root.is-drop ? Look.drop : Look.height;
     private property <length> r: root.is-panel ? 24px : root.is-drop ? Look.drop / 2 : Look.height / 2;
@@ -463,7 +476,7 @@ export component Island inherits Rectangle {
     // What shrinks away from under a pointer that rests is not told so.
     private property <bool> hovered: near.has-hover && Shell.pointer-y < near.height;
     // On its way to a sign: opening now would take the sign away from under the pointer.
-    private property <bool> at-sign: Shell.pointer-x >= root.left + (root.split > 0.5 && (root.signs.length == 0 || root.small > 0.5) ? root.w + Look.apart / 2 : root.signs.length > 0 && root.small < 0.5 ? root.rest-signs : root.width);
+    private property <bool> at-sign: (root.lead > 0px && root.small < 0.5 && Shell.pointer-x < root.left + root.lead) || Shell.pointer-x >= root.left + (root.split > 0.5 && (root.signs.length == 0 || root.small > 0.5) ? root.w + Look.apart / 2 : root.signs.length > 0 && root.small < 0.5 ? root.rest-signs : root.width);
     Timer { interval: 70ms; running: root.hovered && !root.awake && !root.at-sign; triggered => { root.awake = true; } }
     Timer { interval: 260ms; running: !root.hovered && root.awake && TabDrag.phase == 0; triggered => { root.awake = false; } }
     // A panel goes when the pointer has been on it and left; one that is being typed in stays.
@@ -474,6 +487,10 @@ export component Island inherits Rectangle {
     changed hovered => { if (self.hovered && root.passing) { root.visited = true; } }
     Timer { interval: 700ms; running: root.passing && root.visited && !root.hovered && !root.typed-in; triggered => { root.visited = false; Shell.command("close-popover"); } }
 
+    // What came by itself goes by itself, but not while somebody is on it.
+    private property <bool> notes: root.is-panel && !root.asks && Shell.popover == Popover.moved;
+    Timer { interval: 8s; running: root.notes && !root.hovered && !keys.has-focus; triggered => { Shell.command("close-popover"); } }
+
     // Where the keyboard is. In a panel: which of its buttons. Else 0 is the row of tabs, and then come
     // the signs, the second drop and the two buttons at the end.
     private property <int> at;
@@ -481,10 +498,11 @@ export component Island inherits Rectangle {
     private property <bool> ringed;
     private property <int> buttons-at: 1 + root.signs.length + (root.beside == Sign.none ? 0 : 1);
     private property <bool> lists: root.is-panel && !root.asks && Shell.popover == Popover.recording;
-    private property <int> stops: root.asks ? 2 : root.lists ? Shell.recordings.length * 2 : root.is-panel ? 1 : root.buttons-at + (root.is-open ? 2 : 0);
+    private property <bool> picks: root.is-panel && !root.asks && Shell.popover == Popover.spaces;
+    private property <int> stops: root.asks ? 2 : root.lists ? Shell.recordings.length * 2 : root.picks ? Spaces.rows.length * 2 + (Spaces.full ? 0 : 1) : root.is-panel ? 1 : root.buttons-at + (root.is-open ? 2 : 0);
     private property <int> now-at: root.alone && !root.is-panel ? root.buttons-at - 1 : min(root.at, root.stops - 1);
     private property <int> ring-at: keys.has-focus && root.ringed ? root.now-at : -1;
-    changed is-panel => { root.at = 0; }
+    changed is-panel => { root.at = root.picks ? Spaces.at * 2 : 0; }
     function sign-at(at: int) -> Sign { at <= root.signs.length ? root.signs[at - 1] : root.beside }
     function show(sign: Sign) {
         if (sign == Sign.refused) { Glass.site-side = 0; }
@@ -504,6 +522,12 @@ export component Island inherits Rectangle {
         } else if (root.lists) {
             Shell.item(Math.mod(root.now-at, 2) == 0 ? "recording-stop" : "recording-tab", Shell.recordings[Math.floor(root.now-at / 2)].view);
             root.done();
+        } else if (root.picks) {
+            if (root.now-at == Spaces.rows.length * 2) { Spaces.edit(0); }
+            else if (Math.mod(root.now-at, 2) == 1) { Spaces.edit(Spaces.rows[Math.floor(root.now-at / 2)].id); }
+            else { Spaces.enter(Spaces.rows[Math.floor(root.now-at / 2)].id); }
+        } else if (root.notes) {
+            Spaces.act();
         } else if (root.is-panel) {
             if (Shell.popover == Popover.media && Shell.media.length > 0) { Shell.item("media-toggle", Shell.media[0].view); }
         } else if (root.now-at == 0) {
@@ -521,6 +545,13 @@ export component Island inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Tab || event.text == Key.Backtab) { root.step(event.text == Key.Backtab || event.modifiers.shift ? -1 : 1); return accept; }
             if (event.text == Key.Return || (event.text == " " && !root.asks)) { root.press(); return accept; }
+            if (root.picks) {
+                if (event.text == Key.DownArrow) { root.step(2 - Math.mod(root.now-at, 2)); return accept; }
+                if (event.text == Key.UpArrow) { root.step(root.now-at == 0 ? -1 : -2 + Math.mod(root.now-at, 2)); return accept; }
+                // To the pencil of a space and back.
+                if (event.text == Key.RightArrow && Math.mod(root.now-at, 2) == 0 && root.now-at < root.stops - 1) { root.step(1); return accept; }
+                if (event.text == Key.LeftArrow && Math.mod(root.now-at, 2) == 1) { root.step(-1); return accept; }
+            }
             if (!root.is-panel && !root.alone) {
                 if (event.text == Key.LeftArrow) { Shell.command("previous-tab"); return accept; }
                 if (event.text == Key.RightArrow) { Shell.command("next-tab"); return accept; }
@@ -534,7 +565,7 @@ export component Island inherits Rectangle {
     DragClock { }
 
     // A press anywhere else closes the panel. A warning waits for its answer.
-    if root.passing: TouchArea {
+    if root.passing && !root.notes: TouchArea {
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
     }
     Plate { shape: root.drop; }
@@ -572,9 +603,10 @@ export component Island inherits Rectangle {
         }
 
         if root.tabs-t > 0.01: view := Rectangle {
-            x: root.left - near.x;
+            private property <length> lead: root.lead * (1 - clamp(root.small, 0, 1));
+            x: root.left - near.x + self.lead;
             y: root.top;
-            width: Glass.mix(root.w, root.view-goal, clamp(root.open, 0, 1));
+            width: Glass.mix(root.w - self.lead, root.view-goal, clamp(root.open, 0, 1));
             height: min(root.h, Look.height);
             opacity: clamp(root.tabs-t, 0, 1);
             clip: true;
@@ -624,7 +656,7 @@ export component Island inherits Rectangle {
                     private property <length> seen-at: row.x + slot.x;
                     private property <float> seen: clamp(min(self.seen-at + self.width, root.view-goal - self.seen-at) / max(1px, self.width) * 1.2 - 0.2, 0, 1);
 
-                    private property <length> on-screen: root.left + Glass.mix(slot.closed-at, slot.seen-at, root.open);
+                    private property <length> on-screen: root.left + view.lead + Glass.mix(slot.closed-at, slot.seen-at, root.open);
 
                     private property <bool> leads: tab.active && root.is-open;
                     changed leads => { if (self.leads) { root.bring(slot.x, slot.width); } }
@@ -651,7 +683,7 @@ export component Island inherits Rectangle {
                             movable: root.is-open;
                             hover: root.hovered && Shell.pointer-y >= root.top && Shell.pointer-y < root.top + root.h
                                 && Shell.pointer-x >= slot.on-screen && Shell.pointer-x < slot.on-screen + self.width
-                                && Shell.pointer-x < root.left + view.width;
+                                && Shell.pointer-x < root.left + view.lead + view.width;
                         }
                         if tab.kind == 1: IslandGroup { group: tab; }
                     }
@@ -682,6 +714,39 @@ export component Island inherits Rectangle {
             }
         }
 
+        // Which space this is. In the drop there is room for no more than its colour.
+        if root.lead > 0px && root.tabs-t > 0.01: Rectangle {
+            x: root.left - near.x;
+            y: root.top;
+            width: min(root.w, root.lead);
+            height: min(root.h, Look.height);
+            opacity: clamp(root.tabs-t * (1 - root.small * 2), 0, 1) * clamp(root.lead / 29px, 0, 1);
+            visible: self.opacity > 0.02;
+            accessible-role: button;
+            accessible-label: "Space: " + Spaces.here.name;
+            accessible-action-default => { Shell.command("show-spaces"); }
+            SpaceSign {
+                x: 5px;
+                size: 22px;
+                background: Spaces.here.color;
+                symbol: Spaces.here.symbol;
+                transform-scale: lead-ta.pressed ? 0.92 : lead-ta.has-hover ? 1.08 : 1;
+                animate transform-scale { duration: Motion.fast; easing: ease-out; }
+                animate background { duration: Motion.glide; easing: Motion.decelerate; }
+            }
+            lead-ta := TouchArea { mouse-cursor: pointer; clicked => { Shell.command("show-spaces"); } }
+        }
+        if root.lead > 0px && root.small > 0.01 && root.tabs-t > 0.01: Rectangle {
+            x: root.left - near.x + 1px;
+            y: root.top + 1px;
+            width: root.w - 2px;
+            height: root.h - 2px;
+            border-radius: root.r - 1px;
+            border-width: 2px;
+            border-color: Spaces.here.color.brighter(IslandGlass.dark * 0.4);
+            opacity: clamp(root.small * 2 - 1, 0, 1) * clamp(root.tabs-t, 0, 1);
+        }
+
         // The signs of what is going on, and the two buttons at the end.
         if root.tabs-t > 0.01: Rectangle {
             x: root.left - near.x + Glass.mix(root.rest-signs, root.w - root.signs-width - 64px, root.open);
@@ -701,7 +766,16 @@ export component Island inherits Rectangle {
             IslandButton { x: 0px; y: 2px; icon: Icons.add; icon-size: 19px; tooltip: "New tab (Ctrl+T)"; ring: root.ring-at == root.buttons-at; clicked => { Shell.command("new-tab"); } }
             IslandButton { x: 28px; y: 2px; icon: Icons.grid; tooltip: "All tabs, " + Shell.tab-count + " open (Ctrl+Shift+A)"; ring: root.ring-at == root.buttons-at + 1; clicked => { Shell.command("cards"); } }
         }
-        if root.cards > 0.4: Rectangle {
+        if root.cards > 0.4 && Spaces.several: Rectangle {
+            x: root.left - near.x;
+            y: root.top;
+            width: root.w;
+            height: Look.height;
+            clip: true;
+            opacity: clamp(root.cards * 2 - 1, 0, 1) * (1 - clamp(root.panel-t, 0, 1));
+            SpaceBar { x: 0px; ink: IslandGlass.ink; back => { Shell.command("cards"); } }
+        }
+        if root.cards > 0.4 && !Spaces.several: Rectangle {
             x: root.left - near.x;
             y: root.top;
             width: root.w;
@@ -750,6 +824,28 @@ export component Island inherits Rectangle {
             wants(w, h) => { root.panel-width = w; root.panel-height = h; }
             recorders-body := Recordings { width: 330px; at: root.lists ? root.ring-at : -1; }
         }
+        places := Presence { open: !root.asks && root.tells && Shell.popover == Popover.spaces; }
+        if places.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: places.open;
+            t: root.panel-t * places.t;
+            contents-width: places-body.width;
+            contents-height: places-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            places-body := SpacePanel { at: root.picks ? root.ring-at : -1; left => { root.focus-spaces(true); } }
+        }
+        moves := Presence { open: !root.asks && root.tells && Shell.popover == Popover.moved; }
+        if moves.live: Panel {
+            x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;
+            open: moves.open;
+            t: root.panel-t * moves.t;
+            contents-width: 370px;
+            contents-height: moves-body.preferred-height;
+            wants(w, h) => { root.panel-width = w; root.panel-height = h; }
+            moves-body := MovedNotice { width: 370px; ring: root.notes && root.ring-at >= 0; }
+        }
+        private property <bool> filling: root.picks && Spaces.editing >= 0;
+        changed filling => { root.typed-in = self.filling; }
         warning := Presence { open: root.asks; }
         if warning.live: Panel {
             x: root.left - near.x; y: root.top; width: root.w; height: root.h; border-radius: root.r;

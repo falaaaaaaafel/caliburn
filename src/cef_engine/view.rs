@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 use super::client::{EngineEvent, CaliburnClient};
 use super::surface::Surface;
-use super::{FRAME_RATE, cdp, emit, hardware_usable, history, on_ui};
+use super::{FRAME_RATE, cdp, contexts, emit, hardware_usable, history, on_ui};
 use crate::sites::Recording;
+use crate::spaces::SpaceId;
 
 pub type ViewId = u32;
 
@@ -40,6 +41,8 @@ pub enum ViewKind {
 pub struct Inner {
     pub id: ViewId,
     pub kind: ViewKind,
+    /// Whose logins the page uses. For good: a page cannot go from one space to another.
+    pub space: SpaceId,
     pub surface: Surface,
     /// The open `<select>` list, drawn above the page.
     pub popup: Surface,
@@ -84,6 +87,12 @@ pub struct Inner {
     placeholder: AtomicBool,
     /// The empty document the browser starts on is the home screen; see [`history`].
     from_home: bool,
+    /// When the user asked for the address that is on its way.
+    asked: Mutex<Option<Instant>>,
+    /// The first address comes from a page of another space.
+    outside: AtomicBool,
+    /// A document of its own has arrived.
+    arrived: AtomicBool,
     /// The document that is shown has painted something of its own.
     drawn: AtomicBool,
     closed: AtomicBool,
@@ -112,6 +121,21 @@ pub fn around(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
     })
 }
 
+/// How a page begins.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Start<'a> {
+    pub url: &'a str,
+    /// Back leads to the home screen.
+    pub from_home: bool,
+    /// The user asked for it now, so what it leads to may bring another space to the front.
+    pub asked: bool,
+    /// The address comes from a page of another space.
+    pub outside: bool,
+}
+
+/// How long after the user has asked for an address its redirects count as asked for, too.
+const ASKED: Duration = Duration::from_secs(30);
+
 /// Window geometry a view starts with.
 #[derive(Debug, Clone, Copy)]
 pub struct Geometry {
@@ -121,10 +145,11 @@ pub struct Geometry {
 }
 
 impl View {
-    fn allocate(kind: ViewKind, geometry: Geometry, window: u32, start_url: Option<String>, from_home: bool) -> Self {
+    fn allocate(kind: ViewKind, space: SpaceId, geometry: Geometry, window: u32, start_url: Option<String>, from_home: bool) -> Self {
         Self(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             kind,
+            space,
             surface: Surface::for_window(window),
             popup: Surface::for_window(window),
             popup_rect: Mutex::default(),
@@ -152,35 +177,54 @@ impl View {
             start_url: Mutex::new(start_url),
             placeholder: AtomicBool::new(false),
             from_home,
+            asked: Mutex::default(),
+            outside: AtomicBool::new(false),
+            arrived: AtomicBool::new(false),
             drawn: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         }))
     }
 
     /// Open a page. Nothing is loaded until the content bridge is in place, so
-    /// even the first document runs with it. `from_home`: Back leads to the home screen.
-    pub fn open(kind: ViewKind, url: &str, geometry: Geometry, window: u32, from_home: bool) -> Self {
-        let view = Self::allocate(kind, geometry, window, Some(url.to_string()), from_home);
+    /// even the first document runs with it.
+    pub fn open(kind: ViewKind, space: SpaceId, start: Start, geometry: Geometry, window: u32) -> Self {
+        let view = Self::allocate(kind, space, geometry, window, Some(start.url.to_string()), start.from_home);
+        view.outside.store(start.outside, Ordering::Relaxed);
+        if start.asked {
+            *lock(&view.asked) = Some(Instant::now());
+        }
         let created = view.clone();
-        on_ui(move || {
-            let ok = browser_host_create_browser(
-                Some(&created.window_info()),
-                Some(&mut CaliburnClient::new(created.clone())),
-                Some(&if from_home { history::home() } else { history::BLANK }.into()),
-                Some(&browser_settings()),
-                None,
-                None,
-            );
-            if ok != 1 {
-                emit(EngineEvent::Closed { view: created.id });
-            }
-        });
+        contexts::for_page(space, move |context| created.create(context));
         view
+    }
+
+    /// A page of Caliburn's own that nobody sees. It is what starts the extensions, so it does not wait for them.
+    pub fn out_of_sight(space: SpaceId, url: &str) -> Self {
+        let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
+        let view = Self::allocate(ViewKind::ExtensionPopup, space, geometry, 0, Some(url.to_string()), false);
+        let created = view.clone();
+        contexts::with(space, move |context| created.create(context));
+        view.set_visible(false);
+        view
+    }
+
+    fn create(&self, context: &mut RequestContext) {
+        let ok = browser_host_create_browser(
+            Some(&self.window_info()),
+            Some(&mut CaliburnClient::new(self.clone())),
+            Some(&if self.from_home { history::home() } else { history::BLANK }.into()),
+            Some(&browser_settings()),
+            None,
+            Some(context),
+        );
+        if ok != 1 {
+            emit(EngineEvent::Closed { view: self.id });
+        }
     }
 
     /// The view of a window a page is opening (`window.open`); CEF creates its browser.
     pub fn for_popup(opener: &View) -> Self {
-        Self::allocate(ViewKind::Tab, opener.geometry(), opener.window.load(Ordering::Relaxed), None, false)
+        Self::allocate(ViewKind::Tab, opener.space, opener.geometry(), opener.window.load(Ordering::Relaxed), None, false)
     }
 
     /// Show the page in another window from the next frame on.
@@ -283,9 +327,44 @@ impl View {
     }
 
     fn navigate(&self, url: &str) {
-        if let Some(frame) = self.browser().and_then(|b| b.main_frame()) {
+        let Some(frame) = self.browser().and_then(|b| b.main_frame()) else { return };
+        if self.outside.load(Ordering::Relaxed) && url.starts_with("http") {
+            // The empty document belongs to nobody. To the site this is a link on a foreign page, while
+            // `load_url` would count as typed by the user and come with every cookie.
+            let code = format!("location.replace({})", serde_json::Value::from(url));
+            frame.execute_java_script(Some(&code.as_str().into()), None, 0);
+        } else {
             frame.load_url(Some(&url.into()));
         }
+    }
+
+    /// A document that is not the empty one is there.
+    pub(super) fn arrived(&self, url: &str) {
+        if url != history::BLANK && url != history::home() {
+            *lock(&self.asked) = None;
+            self.outside.store(false, Ordering::Relaxed);
+            self.arrived.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The user asked for what is on its way.
+    pub(super) fn is_asked_for(&self) -> bool {
+        lock(&self.asked).is_some_and(|at| at.elapsed() < ASKED)
+    }
+
+    /// It has never shown a page.
+    pub fn is_empty(&self) -> bool {
+        !self.arrived.load(Ordering::Relaxed)
+    }
+
+    /// The user asks for this address, or, unless `asked`, somebody else does.
+    pub fn load_new(&self, url: &str, asked: bool) {
+        // Again when it is on its way: until then, the end of the last load would take the mark away.
+        let mark = move |view: &Self| *lock(&view.asked) = asked.then(Instant::now);
+        mark(self);
+        let view = self.clone();
+        on_ui(move || mark(&view));
+        self.load(url);
     }
 
     pub fn load(&self, url: &str) {
@@ -500,6 +579,11 @@ impl View {
     /// The load ended. If the page never committed (a download, a cancelled load), what was held
     /// back since [`View::navigation_started`] is shown now.
     pub fn navigation_stopped(&self) {
+        // Nothing of what the user asked for is on its way any more. The page that is there must not have
+        // the benefit of it.
+        if !self.is_starting() && lock(&self.upgraded_from).is_none() {
+            *lock(&self.asked) = None;
+        }
         if self.surface.end_navigation() {
             self.frame_ready();
         }

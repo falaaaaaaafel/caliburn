@@ -6,6 +6,7 @@ use anyhow::Result;
 use rusqlite::params;
 
 use super::db::{Database, now};
+use crate::spaces::{FIRST, SpaceId};
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS newtab_pins (
@@ -89,7 +90,7 @@ impl Database {
         if self.setting(SEEDED_KEY)?.is_some() {
             return Ok(false);
         }
-        let empty = self.pins()?.is_empty() && self.hidden_hosts()?.is_empty() && self.shortcut_candidates(1)?.is_empty();
+        let empty = self.pins()?.is_empty() && self.hidden_hosts()?.is_empty() && self.shortcut_candidates(FIRST, 1)?.is_empty();
         self.transaction(|db| {
             if empty {
                 for (slot, (url, title)) in DEFAULT_PINS.into_iter().enumerate() {
@@ -115,12 +116,12 @@ impl Database {
         })
     }
 
-    /// Has a page of exactly this host been opened, as far as the history goes?
-    pub fn was_visited(&self, host: &str) -> Result<bool> {
+    /// Has a page of exactly this host been opened in this space, as far as the history goes?
+    pub fn was_visited(&self, space: SpaceId, host: &str) -> Result<bool> {
         // `0` follows `/`.
-        let mut stmt = self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM history WHERE url >= ?1 AND url < ?2)")?;
+        let mut stmt = self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM history WHERE space = ?3 AND url >= ?1 AND url < ?2)")?;
         for scheme in ["https", "http"] {
-            if stmt.query_row(params![format!("{scheme}://{host}/"), format!("{scheme}://{host}0")], |r| r.get(0))? {
+            if stmt.query_row(params![format!("{scheme}://{host}/"), format!("{scheme}://{host}0"), space], |r| r.get(0))? {
                 return Ok(true);
             }
         }
@@ -148,8 +149,8 @@ impl Database {
 
     /// Bookmark-only imports have no visits to rank. Use their sites as
     /// unpinned suggestions until web history becomes available.
-    pub fn shortcut_candidates(&self, limit: usize) -> Result<Vec<FrequentSite>> {
-        let sites = self.frequent_history(limit)?;
+    pub fn shortcut_candidates(&self, space: SpaceId, limit: usize) -> Result<Vec<FrequentSite>> {
+        let sites = self.frequent_history(space, limit)?;
         if !sites.is_empty() {
             return Ok(sites);
         }
@@ -160,14 +161,14 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The most visited http(s) pages, most visited first.
-    pub fn frequent_history(&self, limit: usize) -> Result<Vec<FrequentSite>> {
+    /// The most visited http(s) pages of a space, most visited first.
+    pub fn frequent_history(&self, space: SpaceId, limit: usize) -> Result<Vec<FrequentSite>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT url, title FROM history
-             WHERE url LIKE 'http://%' OR url LIKE 'https://%'
+             WHERE space = ?2 AND (url LIKE 'http://%' OR url LIKE 'https://%')
              ORDER BY visit_count DESC, last_visited_at DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| Ok(FrequentSite { url: r.get(0)?, title: r.get(1)? }))?;
+        let rows = stmt.query_map(params![limit as i64, space], |r| Ok(FrequentSite { url: r.get(0)?, title: r.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -220,10 +221,10 @@ mod tests {
     #[test]
     fn a_visited_host_is_known_by_its_whole_name() {
         let db = Database::open_in_memory().unwrap();
-        db.record_visit("https://www.site.test/a?b", "").unwrap();
-        db.record_visit("http://plain.test/", "").unwrap();
-        assert!(db.was_visited("www.site.test").unwrap() && db.was_visited("plain.test").unwrap());
-        assert!(!db.was_visited("site.test").unwrap() && !db.was_visited("www.site.tes").unwrap());
+        db.record_visit(FIRST, "https://www.site.test/a?b", "").unwrap();
+        db.record_visit(FIRST, "http://plain.test/", "").unwrap();
+        assert!(db.was_visited(FIRST, "www.site.test").unwrap() && db.was_visited(FIRST, "plain.test").unwrap());
+        assert!(!db.was_visited(FIRST, "site.test").unwrap() && !db.was_visited(FIRST, "www.site.tes").unwrap());
     }
 
     #[test]
@@ -252,17 +253,17 @@ mod tests {
     fn frequent_history_ranks_by_visits_and_skips_non_web() {
         let db = Database::open_in_memory().unwrap();
         for _ in 0..3 {
-            db.record_visit("https://often.test/", "Often").unwrap();
+            db.record_visit(FIRST, "https://often.test/", "Often").unwrap();
         }
-        db.record_visit("https://once.test/", "Once").unwrap();
-        db.record_visit("file:///tmp/x.html", "Local").unwrap();
-        let sites = db.frequent_history(10).unwrap();
+        db.record_visit(FIRST, "https://once.test/", "Once").unwrap();
+        db.record_visit(FIRST, "file:///tmp/x.html", "Local").unwrap();
+        let sites = db.frequent_history(FIRST, 10).unwrap();
         assert_eq!(sites.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), ["https://often.test/", "https://once.test/"]);
-        assert_eq!(db.frequent_history(1).unwrap().len(), 1);
+        assert_eq!(db.frequent_history(FIRST, 1).unwrap().len(), 1);
         // Clearing history leaves pins alone.
         db.set_pin(0, "https://pinned.test/", "P").unwrap();
-        db.clear_history(0).unwrap();
+        db.clear_history(None, 0).unwrap();
         assert_eq!(db.pins().unwrap().len(), 1);
-        assert!(db.frequent_history(10).unwrap().is_empty());
+        assert!(db.frequent_history(FIRST, 10).unwrap().is_empty());
     }
 }

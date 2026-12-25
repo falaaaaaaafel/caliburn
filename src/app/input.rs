@@ -89,6 +89,16 @@ fn shortcut(event: &KeyEvent, m: ModifiersState) -> Option<&'static str> {
         _ if !alt && (minus || typed == "-") => "zoom-out",
         ('0' | '\u{60}', false, false) => "zoom-reset",
         ('R', false, true) => "reader",
+        ('1', false, true) => "space-1",
+        ('2', false, true) => "space-2",
+        ('3', false, true) => "space-3",
+        ('4', false, true) => "space-4",
+        ('5', false, true) => "space-5",
+        ('6', false, true) => "space-6",
+        ('7', false, true) => "space-7",
+        ('8', false, true) => "space-8",
+        ('9', false, true) => "space-9",
+        ('S', false, true) => "spaces",
         (_, _, true) => return None,
         ('T', false, _) => "new-tab",
         ('T', true, _) => "reopen-tab",
@@ -241,6 +251,13 @@ impl App {
                 let notched = matches!(delta, MouseScrollDelta::LineDelta(..));
                 self.input.borrow_mut().notched = notched;
                 self.shell().set_notched(notched);
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (*x, *y),
+                    MouseScrollDelta::PixelDelta(by) => (by.x as f32 / self.ui.window().scale_factor(), by.y as f32 / self.ui.window().scale_factor()),
+                };
+                if x.abs() > y.abs() && self.pull_cards(x, notched) {
+                    return EventResult::PreventDefault;
+                }
             }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => return self.key(event),
             WindowEvent::Ime(event) if self.page_has_keyboard() => return self.compose(event),
@@ -329,6 +346,9 @@ impl App {
     /// Esc closes the topmost thing; false if there is nothing and the page should get it.
     fn escape(&self) -> bool {
         let shell = self.shell();
+        if shell.get_popover() == Popover::Spaces && self.leave_space_form() {
+            return true;
+        }
         if shell.get_popover() != Popover::None && shell.get_popover() != Popover::Suggestions {
             on_ui_thread(App::close_popover);
             return true;

@@ -2,12 +2,19 @@
 //!
 //! Invariants kept by [`Strip::tidy`]: pinned tabs come first and are never
 //! grouped; the tabs of a group are neighbours; a group without tabs is gone.
+//!
+//! `tabs`, `groups`, `active` and `split` are those of the space in front, so what is
+//! listed is never of another one. The other spaces' tabs are set aside. They are found by
+//! their number or their page, because their pages may go on: play music, use the camera.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cef_engine::view::{Geometry, Start, ViewKind};
 use crate::cef_engine::{View, ViewId};
+use crate::spaces::SpaceId;
 
 pub const GROUP_COLORS: [(u8, u8, u8); 8] = [
     (0x1a, 0x73, 0xe8),
@@ -34,6 +41,14 @@ pub struct Tab {
     /// None while the tab sleeps or was not opened since the session was restored.
     pub view: Option<View>,
     pub url: String,
+    /// The user asked for this address now, and it has not been opened yet.
+    pub asked: bool,
+    /// It comes from a page of another space.
+    pub outside: bool,
+    /// What it leads to in another space, for the user to decide on.
+    pub offer: Option<super::assigned::Offer>,
+    /// The sites that were offered already.
+    pub offered: HashSet<String>,
     pub title: String,
     pub icon: Option<slint::Image>,
     /// An icon is being looked for: the tab shows a globe, not a letter.
@@ -107,6 +122,10 @@ impl Tab {
             id: 0,
             view: None,
             url: url.to_string(),
+            asked: false,
+            outside: false,
+            offer: None,
+            offered: HashSet::new(),
             title: String::new(),
             icon: None,
             icon_pending: false,
@@ -143,6 +162,32 @@ impl Tab {
     /// The tab is at the home screen, which is no page.
     pub fn is_home(&self) -> bool {
         self.cover == Cover::None && self.url.starts_with("caliburn://newtab")
+    }
+
+    /// What is needed to open it again.
+    pub fn saved(&self) -> SavedTab {
+        SavedTab {
+            url: self.url.clone(),
+            title: self.title.clone(),
+            pinned: self.pinned,
+            muted: self.muted,
+            group: self.group,
+            outside: self.outside,
+        }
+    }
+
+    /// Open its page.
+    pub fn open(&mut self, space: SpaceId, geometry: Geometry, window: u32) -> View {
+        let start = Start {
+            url: &self.url,
+            from_home: self.from_home,
+            asked: std::mem::take(&mut self.asked),
+            outside: std::mem::take(&mut self.outside),
+        };
+        let view = View::open(ViewKind::Tab, space, start, geometry, window);
+        self.view = Some(view.clone());
+        (self.loading, self.crashed) = (true, false);
+        view
     }
 
     /// The home screen is what is seen of it.
@@ -190,6 +235,8 @@ pub struct SavedTab {
     pub pinned: bool,
     pub muted: bool,
     pub group: Option<GroupId>,
+    /// See [`Tab::outside`]: it has not been opened yet.
+    pub outside: bool,
 }
 
 /// What is stored in the database to reopen the window as it was.
@@ -226,29 +273,104 @@ pub struct Strip {
     pub groups: Vec<Group>,
     pub active: TabId,
     pub split: Option<(TabId, TabId)>,
+    space: SpaceId,
+    aside: Vec<Side>,
     last_id: i32,
 }
 
+/// The tabs of a space that is not in front.
+#[derive(Default)]
+struct Side {
+    space: SpaceId,
+    tabs: Vec<Tab>,
+    groups: Vec<Group>,
+    active: TabId,
+    split: Option<(TabId, TabId)>,
+}
+
 impl Strip {
+    pub fn new(space: SpaceId) -> Self {
+        Self { space, ..Self::default() }
+    }
+
     fn next_id(&mut self) -> i32 {
         self.last_id += 1;
         self.last_id
     }
 
+    /// The space in front.
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    /// Bring a space to the front. The one that was there takes its place aside.
+    pub fn enter(&mut self, space: SpaceId) {
+        if space == self.space {
+            return;
+        }
+        let at = self.aside.iter().position(|side| side.space == space).unwrap_or_else(|| {
+            self.aside.push(Side { space, ..Side::default() });
+            self.aside.len() - 1
+        });
+        let side = &mut self.aside[at];
+        std::mem::swap(&mut self.space, &mut side.space);
+        std::mem::swap(&mut self.tabs, &mut side.tabs);
+        std::mem::swap(&mut self.groups, &mut side.groups);
+        std::mem::swap(&mut self.active, &mut side.active);
+        std::mem::swap(&mut self.split, &mut side.split);
+    }
+
+    /// Do something in a space as if it were in front.
+    pub fn within<T>(&mut self, space: SpaceId, f: impl FnOnce(&mut Self) -> T) -> T {
+        let front = self.space;
+        self.enter(space);
+        let result = f(self);
+        self.enter(front);
+        result
+    }
+
+    /// Forget a space that is not in front. Its tabs are given back.
+    pub fn forget(&mut self, space: SpaceId) -> Vec<Tab> {
+        let at = self.aside.iter().position(|side| side.space == space);
+        at.map(|at| self.aside.remove(at).tabs).unwrap_or_default()
+    }
+
+    /// The tabs of all spaces.
+    pub fn all(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().chain(self.aside.iter().flat_map(|side| &side.tabs))
+    }
+
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.tabs.iter_mut().chain(self.aside.iter_mut().flat_map(|side| &mut side.tabs))
+    }
+
+    /// Each space that has or had tabs, with them and the one that is in front there.
+    pub fn sides(&self) -> impl Iterator<Item = (SpaceId, &[Tab], TabId)> {
+        let front = std::iter::once((self.space, self.tabs.as_slice(), self.active));
+        front.chain(self.aside.iter().map(|side| (side.space, side.tabs.as_slice(), side.active)))
+    }
+
+    pub fn space_of(&self, id: TabId) -> Option<SpaceId> {
+        self.sides().find(|(_, tabs, _)| tabs.iter().any(|t| t.id == id)).map(|(space, ..)| space)
+    }
+
+    /// Its place among the tabs of the space in front.
     pub fn index(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
     }
 
+    /// A tab of any space.
     pub fn get(&self, id: TabId) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.id == id)
+        self.all().find(|t| t.id == id)
     }
 
     pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|t| t.id == id)
+        self.all_mut().find(|t| t.id == id)
     }
 
+    /// The tab with this page, in any space.
     pub fn by_view(&mut self, view: ViewId) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|t| t.view.as_ref().is_some_and(|v| v.id == view))
+        self.all_mut().find(|t| t.view.as_ref().is_some_and(|v| v.id == view))
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -263,8 +385,18 @@ impl Strip {
         self.groups.iter_mut().find(|g| g.id == id)
     }
 
-    /// Add `tab`: next to its opener (after the opener's other children), or at the end.
-    pub fn insert(&mut self, mut tab: Tab) -> TabId {
+    /// Add `tab`: next to its opener (after the opener's other children), or at the end. A page and
+    /// what it opens stay in their space; anything else goes to the one in front.
+    pub fn insert(&mut self, tab: Tab) -> TabId {
+        let own = tab.view.as_ref().map(|v| v.space).or_else(|| tab.opener.and_then(|o| self.space_of(o)));
+        self.insert_in(own.unwrap_or(self.space), tab)
+    }
+
+    pub fn insert_in(&mut self, space: SpaceId, tab: Tab) -> TabId {
+        self.within(space, |strip| strip.insert_here(tab))
+    }
+
+    fn insert_here(&mut self, mut tab: Tab) -> TabId {
         let id = self.next_id();
         tab.id = id;
         let at = match tab.opener.and_then(|o| self.index(o)) {
@@ -291,8 +423,23 @@ impl Strip {
         }
     }
 
-    /// Take a tab out; the second value is the tab that should be shown instead.
+    /// Take a tab out; the last value is the tab that should be shown instead. In a space that is not in
+    /// front that has already happened.
     pub fn remove(&mut self, id: TabId) -> Option<(usize, Tab, Option<TabId>)> {
+        let (front, space) = (self.space, self.space_of(id)?);
+        self.within(space, |strip| {
+            let removed = strip.remove_here(id);
+            if let Some((.., next)) = &removed
+                && front != space
+                && strip.active == id
+            {
+                strip.active = next.unwrap_or_default();
+            }
+            removed
+        })
+    }
+
+    fn remove_here(&mut self, id: TabId) -> Option<(usize, Tab, Option<TabId>)> {
         let index = self.index(id)?;
         let partner = self.split.and_then(|(a, b)| if a == id { Some(b) } else if b == id { Some(a) } else { None });
         if partner.is_some() {
@@ -454,11 +601,7 @@ impl Strip {
     pub fn save(&self) -> Session {
         let index = |id| self.index(id);
         Session {
-            tabs: self
-                .tabs
-                .iter()
-                .map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned, muted: t.muted, group: t.group })
-                .collect(),
+            tabs: self.tabs.iter().map(Tab::saved).collect(),
             groups: self.groups.clone(),
             active: index(self.active).unwrap_or(0),
             split: self.split.and_then(|(a, b)| Some((index(a)?, index(b)?))),
@@ -483,7 +626,7 @@ impl Strip {
                 let id = self.next_id();
                 let group = saved.group.and_then(|g| groups.iter().find(|(old, _)| *old == g)).map(|(_, new)| *new);
                 let url = if saved.url.is_empty() { super::NEW_TAB.to_string() } else { saved.url };
-                self.tabs.push(Tab { id, title: saved.title, pinned: saved.pinned, muted: saved.muted, group, ..Tab::new(&url) });
+                self.tabs.push(Tab { id, title: saved.title, pinned: saved.pinned, muted: saved.muted, group, outside: saved.outside, ..Tab::new(&url) });
                 id
             })
             .collect();
@@ -595,6 +738,48 @@ mod tests {
         assert_eq!(s.remove(1).unwrap().2, Some(2));
         assert_eq!(s.split, None);
         assert_eq!(s.remove(2).unwrap().2, None);
+    }
+
+    #[test]
+    fn a_space_shows_only_its_own_tabs_and_keeps_them() {
+        let mut s = Strip { space: 1, ..strip(3) };
+        let g = s.new_group(&[2, 3]);
+        (s.active, s.split) = (2, Some((2, 3)));
+        s.enter(5);
+        assert_eq!((s.space(), s.tabs.len(), s.active, s.split, s.groups.len()), (5, 0, 0, None, 0));
+        let new = s.insert(Tab::new("https://work.test/"));
+        s.active = new;
+        assert_eq!((s.rows("").len(), s.rows("t2").len(), s.neighbour(1), s.seats(4)), (1, 0, Some(new), vec![new]));
+        assert!(new > g, "numbers are never used twice, whichever the space");
+        // Its page may still be of interest: it plays, it records.
+        assert_eq!((s.space_of(2), s.space_of(new), s.space_of(99)), (Some(1), Some(5), None));
+        assert!(s.get(2).is_some() && s.index(2).is_none());
+        assert_eq!(s.all().count(), 4);
+        s.enter(1);
+        assert_eq!((ids(&s), s.active, s.split, s.group(g).is_some()), (vec![1, 2, 3], 2, Some((2, 3)), true));
+    }
+
+    #[test]
+    fn what_a_page_opens_stays_in_its_space() {
+        let mut s = Strip { space: 1, ..strip(2) };
+        s.enter(5);
+        let child = s.insert(Tab { opener: Some(1), ..Tab::new("https://child.test/") });
+        assert_eq!((s.space_of(child), s.tabs.len(), s.space()), (Some(1), 0, 5));
+        // Closed while its space is not in front: the space already knows what comes next.
+        assert_eq!(s.remove(1).unwrap().2, Some(child));
+        assert_eq!(s.within(1, |s| (s.active, ids(s))), (child, vec![child, 2]));
+        assert_eq!(s.remove(child).unwrap().2, Some(2));
+        assert_eq!(s.remove(2).unwrap().2, None);
+        assert_eq!(s.within(1, |s| (s.active, s.tabs.len())), (0, 0));
+        assert!(s.remove(2).is_none());
+    }
+
+    #[test]
+    fn a_forgotten_space_gives_its_tabs_back() {
+        let mut s = Strip { space: 1, ..strip(2) };
+        s.enter(5);
+        assert_eq!(s.forget(1).len(), 2);
+        assert!(s.forget(1).is_empty() && s.forget(5).is_empty() && s.space_of(1).is_none());
     }
 
     #[test]

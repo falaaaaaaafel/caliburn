@@ -7,6 +7,7 @@
 pub mod address;
 pub mod api;
 mod apps;
+mod assigned;
 mod bar;
 pub mod bookmarks;
 mod capture;
@@ -28,6 +29,7 @@ mod omnibox;
 pub mod passwords;
 mod prompts;
 mod scripts;
+mod spaces;
 mod stitch;
 mod strip;
 mod tab_rows;
@@ -45,10 +47,11 @@ use anyhow::{Context, Result};
 use slint::private_unstable_api::re_exports::MouseCursorInner;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::cef_engine::{View, ViewId, cdp, surface};
+use crate::cef_engine::{View, ViewId, cdp, contexts, surface};
 use crate::config::{Config, TabLayout, ThemeMode};
 use crate::extensions::manager::TabInfo;
 use crate::services::{self, Services};
+use crate::spaces::{FIRST, SpaceId};
 use crate::system::tab_icons;
 use crate::storage::db::Database;
 use crate::ui::{AppWindow, Frame, LinkRow, Pane, Popover, Shell, TabRow, Theme};
@@ -56,22 +59,18 @@ use crate::webapps::WebApp;
 
 pub use engine_events::on_engine_event;
 pub use extensions::confirm_extension;
+pub use favicon::forget_icons;
 pub use windows::{on_every_window, on_ui_thread, on_view};
 use windows::later;
 use strip::{Strip, Tab, TabId};
 
 pub const NEW_TAB: &str = "caliburn://newtab/";
-const SESSION_KEY: &str = "session";
 const SPLIT_KEY: &str = "split_ratio";
-/// How long the first pages wait for extensions, so that they are covered by them.
-const EXTENSION_WAIT: Duration = Duration::from_secs(3);
 /// How long a change of full screen gets before the next one is asked for: a round trip to
 /// the window system and a frame, and a little more for a compositor that animates.
 const FULLSCREEN_SETTLE: Duration = Duration::from_millis(250);
 
 thread_local! {
-    /// Installed extensions are running; windows opened later need not wait.
-    static EXTENSIONS_READY: Cell<bool> = const { Cell::new(false) };
     static NEXT_WINDOW: Cell<u32> = const { Cell::new(1) };
 }
 
@@ -79,6 +78,7 @@ type Write = Box<dyn FnOnce(&Database) + Send>;
 
 /// A tab that was closed and can be brought back.
 struct Closed {
+    space: SpaceId,
     tab: strip::SavedTab,
     index: usize,
 }
@@ -144,11 +144,19 @@ pub struct App {
     system_dark: Cell<Option<bool>>,
     update: RefCell<Option<String>>,
     gl_ready: Cell<bool>,
-    extensions_ready: Cell<bool>,
     ready: Cell<bool>,
     /// The window was compared with the screen.
     fitted: Cell<bool>,
     session_pending: Cell<bool>,
+    /// The sessions as they were last written.
+    saved_sessions: RefCell<HashMap<SpaceId, String>>,
+    /// What the island last told about a site that opens in another space.
+    moved: RefCell<Option<assigned::Moved>>,
+    /// The cards of one space make room for those of another.
+    cards_turning: Cell<bool>,
+    /// How far two fingers have pulled the cards to the side, and how often until now.
+    cards_pulled: Cell<f32>,
+    cards_pulls: Cell<u32>,
     quitting: Cell<bool>,
     /// Addresses from the command line or another start, until pages can be opened.
     waiting_urls: RefCell<Vec<String>>,
@@ -207,20 +215,29 @@ fn rgb(hex: &str) -> slint::Color {
     crate::config::parse_hex_color(hex).map_or(slint::Color::from_rgb_u8(0x67, 0x50, 0xa4), |(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
 }
 
+/// Why an app does not open whose space was deleted.
+pub const NO_SPACE: &str = "The space that this app belongs to was deleted.";
+
 /// What a new window shows.
 pub enum Start {
     /// The full browser, with what was asked for on the command line.
     Browser(Vec<String>),
-    /// One site, as an installed app.
-    App(String),
+    /// One site, as an installed app, with the logins of a space.
+    App(String, Option<SpaceId>),
 }
 
 /// Open a window and show it. The engine must be running.
 pub fn create(services: &'static Services, start: Start) -> Result<()> {
     let (urls, app) = match start {
         Start::Browser(urls) => (urls, None),
-        Start::App(url) => (Vec::new(), Some(apps::app_for(&url))),
+        Start::App(url, space) => {
+            let space = space.unwrap_or(FIRST);
+            // Never with the logins of another one.
+            anyhow::ensure!(services.spaces.exists(space), NO_SPACE);
+            (Vec::new(), Some(apps::app_for(&url, space)))
+        }
     };
+    let space = app.as_ref().map_or_else(|| spaces::last_used(services), |app| app.space);
     // Wayland app_id / X11 class, read when the window is made: matches the desktop entry.
     let app_id = app.as_ref().map_or(crate::system::desktop::APP_ID, |a| a.id.as_str());
     slint::set_xdg_app_id(app_id).context("cannot set the application id")?;
@@ -233,7 +250,6 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
     })?;
     let id = NEXT_WINDOW.get();
     NEXT_WINDOW.set(id + 1);
-    let extensions_ready = EXTENSIONS_READY.get() || services.extensions.entries().iter().all(|e| !e.record.enabled);
     let window = Rc::new(App {
         id,
         app,
@@ -242,7 +258,7 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         dialog_number: Cell::new(0),
         ui: ui.clone_strong(),
         services,
-        strip: RefCell::default(),
+        strip: RefCell::new(Strip::new(space)),
         entering: RefCell::default(),
         leaving: RefCell::default(),
         rows: Rc::default(),
@@ -279,10 +295,14 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         system_dark: Cell::new(None),
         update: RefCell::default(),
         gl_ready: Cell::new(false),
-        extensions_ready: Cell::new(extensions_ready),
         ready: Cell::new(false),
         fitted: Cell::new(false),
         session_pending: Cell::new(false),
+        saved_sessions: RefCell::default(),
+        moved: RefCell::default(),
+        cards_turning: Cell::new(false),
+        cards_pulled: Cell::new(0.0),
+        cards_pulls: Cell::new(0),
         quitting: Cell::new(false),
         waiting_urls: RefCell::new(urls),
         geometry_timer: slint::Timer::default(),
@@ -298,12 +318,12 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
 }
 
 /// Show an app's window, or bring the open one to the front.
-pub fn open_app_window(url: &str) {
-    if let Some(open) = windows::all().into_iter().find(|a| a.app.as_ref().is_some_and(|a| a.url == url)) {
+pub fn open_app_window(url: &str, space: SpaceId) {
+    if let Some(open) = windows::all().into_iter().find(|a| a.app.as_ref().is_some_and(|a| a.url == url && a.space == space)) {
         windows::enter(&open, App::raise);
         return;
     }
-    if let Err(err) = create(services::get(), Start::App(url.to_string())) {
+    if let Err(err) = create(services::get(), Start::App(url.to_string(), Some(space))) {
         notify_error(format!("The app could not be opened: {err:#}"));
     }
 }
@@ -321,10 +341,10 @@ fn in_browser<T>(f: impl FnOnce(&App) -> T) -> Option<T> {
 }
 
 /// Another `caliburn` was started for this profile.
-fn relaunched(mut args: Vec<String>, app: Option<String>) {
+fn relaunched(mut args: Vec<String>, app: Option<String>, space: Option<SpaceId>) {
     if let Some(url) = app {
         match crate::webapps::app_url(&url) {
-            Ok(url) => open_app_window(&url),
+            Ok(url) => open_app_window(&url, space.unwrap_or(FIRST)),
             Err(err) => notify_error(format!("{err:#}")),
         }
         return;
@@ -399,6 +419,7 @@ impl App {
         }
         self.connect_ui();
         self.connect_home();
+        self.connect_spaces();
         self.apply_config(&self.services.config());
         match &self.app {
             Some(app) => {
@@ -452,28 +473,11 @@ impl App {
     }
 
     fn graphics_ready(&self) {
-        self.gl_ready.set(true);
-        if !self.extensions_ready.get() {
-            later(EXTENSION_WAIT, |app| {
-                app.extensions_ready.set(true);
-                app.maybe_ready();
-            });
-        }
-        self.maybe_ready();
-    }
-
-    /// The installed extensions are running.
-    pub fn extensions_started(&self) {
-        EXTENSIONS_READY.set(true);
-        self.extensions_ready.set(true);
-        self.extensions_changed();
-        self.maybe_ready();
-    }
-
-    fn maybe_ready(&self) {
-        if self.ready.get() || !self.gl_ready.get() || !self.extensions_ready.get() {
+        if self.gl_ready.replace(true) {
             return;
         }
+        // Its extensions start now, not with its first page.
+        contexts::warm(self.strip.borrow().space());
         self.ready.set(true);
         for url in self.waiting_urls.take() {
             self.open_typed(&url);
@@ -491,8 +495,14 @@ impl App {
         let _ = self.writer.send(Box::new(job));
     }
 
+    /// The pages of all spaces. To do something as one of them, take one of the right space.
     fn views(&self) -> Vec<View> {
-        self.strip.borrow().tabs.iter().filter_map(|t| t.view.clone()).collect()
+        self.strip.borrow().all().filter_map(|t| t.view.clone()).collect()
+    }
+
+    /// The space in front; that of the app in an app's window.
+    pub(super) fn space(&self) -> SpaceId {
+        self.strip.borrow().space()
     }
 
     /// The page in front; none if that is the home screen.
@@ -582,7 +592,7 @@ impl App {
             self.let_tabs_sleep();
         }
         if old.appearance.default_zoom != config.appearance.default_zoom {
-            let ids: Vec<TabId> = self.strip.borrow().tabs.iter().map(|t| t.id).collect();
+            let ids: Vec<TabId> = self.strip.borrow().all().map(|t| t.id).collect();
             ids.into_iter().for_each(|id| self.apply_zoom(id));
         }
         self.sync();
@@ -766,68 +776,24 @@ impl App {
 
     fn close_popover(&self) {
         self.close_extension_popup();
+        let spaces = self.shell().get_popover() == Popover::Spaces;
         self.shell().set_popover(Popover::None);
+        if spaces && !self.modal() {
+            // The list of spaces had the keyboard.
+            self.ui.invoke_focus_page();
+        }
+        if self.strip.borrow().active_tab().is_some_and(|tab| tab.offer.is_some()) {
+            later(Duration::ZERO, App::show_waiting);
+        }
     }
 
     // ---------------- Session ----------------
-
-    fn restore_session(&self) {
-        use crate::config::StartupMode;
-        let config = self.services.config();
-        let saved = services::db().setting(SESSION_KEY).ok().flatten();
-        let session = saved.and_then(|s| serde_json::from_str::<strip::Session>(&s).ok()).unwrap_or_default();
-        let restore = config.general.restore_session_on_startup;
-        let active = self.strip.borrow_mut().restore(session.at_startup(restore));
-        let mut active = active.filter(|_| restore);
-        if active.is_none() && self.waiting_urls.borrow().is_empty() {
-            let home = match config.general.startup_mode {
-                StartupMode::Custom if !config.general.homepage_url.is_empty() => self.home_url(),
-                _ => NEW_TAB.to_string(),
-            };
-            active = Some(self.strip.borrow_mut().insert(Tab::new(&home)));
-        }
-        if let Some(active) = active {
-            self.strip.borrow_mut().active = active;
-        }
-        let urls: Vec<(TabId, String)> = self.strip.borrow().tabs.iter().map(|t| (t.id, t.url.clone())).collect();
-        for (id, url) in urls {
-            let icon = self.icon_of(&url);
-            if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
-                tab.icon = icon;
-            }
-        }
-        self.sync();
-    }
 
     fn home_url(&self) -> String {
         let config = self.services.config();
         address::resolve(&config.general.homepage_url, &config.general.search_engine_url).unwrap_or_else(|| NEW_TAB.into())
     }
 
-    /// Save the open tabs a little later; many changes make one write.
-    fn session_changed(&self) {
-        if !self.is_app() && !self.session_pending.replace(true) {
-            later(Duration::from_secs(1), |app| {
-                app.session_pending.set(false);
-                app.save_session();
-            });
-        }
-    }
-
-    fn save_session(&self) {
-        if self.is_app() {
-            return;
-        }
-        if let Ok(json) = serde_json::to_string(&self.strip.borrow().save()) {
-            self.write(move |db| {
-                if let Err(err) = db.set_setting(SESSION_KEY, &json) {
-                    eprintln!("caliburn: the open tabs were not saved: {err:#}");
-                }
-            });
-        }
-    }
-
-    /// Close the window: save, let every page go, then leave the event loop.
     /// Apply the remembered size and maximized state; call before the window is shown.
     fn geometry_key(&self) -> String {
         match &self.app {
@@ -913,7 +879,8 @@ impl App {
         if !last {
             views.iter().for_each(|v| self.forget_view(v.id));
             if !self.is_app() {
-                self.services.extensions.set_tabs(Vec::new());
+                let spaces: Vec<SpaceId> = self.strip.borrow().sides().map(|(space, ..)| space).collect();
+                spaces.into_iter().for_each(|space| self.services.extensions.set_tabs(space, Vec::new()));
             }
         }
         views.iter().for_each(View::close);
@@ -1020,24 +987,23 @@ impl App {
         shell.set_tab_count(strip.tabs.len() as i32);
         let seats = strip.seats(self.neighbours_at_rest());
         shell.set_unseated(strip.tabs.len().saturating_sub(seats.len()) as i32);
-        let infos = strip
-            .tabs
-            .iter()
-            .filter_map(|t| {
-                let view = t.view.as_ref()?;
-                Some(TabInfo {
-                    view: view.id,
-                    url: t.url.clone(),
-                    title: t.label(),
-                    active: t.id == strip.active,
-                    pinned: t.pinned,
-                    muted: t.muted,
-                    audible: self.services.media.is_audible(view.id),
-                    loading: t.loading,
-                    sleeping: false,
-                })
+        let info = |t: &Tab, active: TabId| {
+            let view = t.view.as_ref()?;
+            Some(TabInfo {
+                view: view.id,
+                url: t.url.clone(),
+                title: t.label(),
+                active: t.id == active,
+                pinned: t.pinned,
+                muted: t.muted,
+                audible: self.services.media.is_audible(view.id),
+                loading: t.loading,
+                sleeping: false,
             })
-            .collect();
+        };
+        // An extension hears of the tabs in the space it runs in, and of no others.
+        let infos: Vec<(SpaceId, Vec<TabInfo>)> =
+            strip.sides().map(|(space, tabs, active)| (space, tabs.iter().filter_map(|t| info(t, active)).collect())).collect();
         drop(strip);
         let mut rows = tab_rows::keep_leaving(&self.rows, rows, &self.leaving.borrow());
         for row in &mut rows {
@@ -1054,9 +1020,10 @@ impl App {
             self.deal_cards();
         }
         self.count_tabs();
+        self.sync_spaces();
         self.sync_recordings();
         if !self.is_app() {
-            self.services.extensions.set_tabs(infos);
+            infos.into_iter().for_each(|(space, tabs)| self.services.extensions.set_tabs(space, tabs));
         }
     }
 
@@ -1254,9 +1221,9 @@ impl App {
         self.views().iter().for_each(cdp::refresh_user_content);
     }
 
-    /// A script changed its stored values; they are part of what is injected.
-    pub fn user_values_changed(&self) {
-        self.services.userscripts.rebuild(&self.services.config());
-        self.refresh_user_content();
+    /// A script changed what it has stored in a space, which is part of what is injected there.
+    pub fn user_values_changed(&self, space: SpaceId) {
+        self.services.userscripts.rebuild_for(space, &self.services.config());
+        self.views().iter().filter(|view| view.space == space).for_each(cdp::refresh_user_content);
     }
 }

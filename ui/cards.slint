@@ -6,6 +6,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, Motion } from "theme.slint";
 import { Shell, Card } from "state.slint";
 import { Glass } from "glass.slint";
+import { Spaces } from "spaces.slint";
 import { HomeSheet, HomeMini } from "home.slint";
 import { TitleDrag, WindowControls } from "windowcontrols.slint";
 
@@ -176,12 +177,15 @@ export component TabCards inherits Rectangle {
     }
 
     clip: true;
+    // With several spaces it has the colour of the one in front.
+    private property <color> light: Spaces.several ? Theme.surface-container.mix(Spaces.here.color, 0.35) : Theme.primary-container;
+    animate light { duration: Motion.glide; easing: Motion.decelerate; }
     // Everything that is not the page goes under this: the bars, and what was beside the page.
     Rectangle { background: Theme.surface-container; opacity: clamp(root.t * 2.5, 0, 1); }
     // A little light from above.
     Rectangle {
         opacity: clamp(root.t, 0, 1);
-        background: @linear-gradient(180deg, Theme.primary-container.with-alpha(0.30) 0%, Theme.primary-container.with-alpha(0) 60%);
+        background: @linear-gradient(180deg, root.light.with-alpha(0.30) 0%, root.light.with-alpha(0) 60%);
     }
     // Keeps the pointer from the page. The keyboard stays with the search.
     TouchArea {
@@ -189,7 +193,13 @@ export component TabCards inherits Rectangle {
         scroll-event => { accept }
     }
 
+    // Pulled to the side, on the way to the next space.
+    private property <length> pull: Spaces.pull;
+    animate pull { duration: Spaces.pulling ? 0ms : Motion.medium; easing: Motion.decelerate; }
+
     flick := ScrollView {
+        x: root.pull;
+        opacity: 1 - clamp(abs(root.pull / 1px) / max(1, root.width * 0.34 / 1px), 0, 0.999);
         width: root.width;
         height: root.height;
         content-width: root.width;
@@ -431,7 +441,7 @@ export component TabCards inherits Rectangle {
         y: 0px;
         height: 52px;
         opacity: flick.content-y < 0px ? clamp(root.t * 2 - 1, 0, 1) : 0;
-        background: @linear-gradient(180deg, Theme.surface-container.mix(Theme.primary-container, 0.70) 20%, Theme.surface-container.mix(Theme.primary-container, 0.70).with-alpha(0) 100%);
+        background: @linear-gradient(180deg, Theme.surface-container.mix(root.light, 0.70) 20%, Theme.surface-container.mix(root.light, 0.70).with-alpha(0) 100%);
     }
     Rectangle {
         y: root.height - self.height;

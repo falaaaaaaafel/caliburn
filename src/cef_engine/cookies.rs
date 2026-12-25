@@ -6,6 +6,8 @@ use std::time::Duration;
 use cef::*;
 use tokio::sync::oneshot;
 
+use crate::spaces::SpaceId;
+
 /// Filled by CEF, one cookie at a time. It reports when CEF lets go of the
 /// visitor, which is the only sign there is when there are no cookies.
 struct Collected {
@@ -39,17 +41,20 @@ wrap_cookie_visitor! {
     }
 }
 
-fn visit(url: &str, done: oneshot::Sender<String>) {
-    let Some(manager) = cookie_manager_get_global_manager(None) else { return };
-    let collected = Arc::new(Collected { pairs: Mutex::default(), done: Mutex::new(Some(done)) });
-    let mut visitor = Visitor::new(collected);
-    manager.visit_url_cookies(Some(&url.into()), 1, Some(&mut visitor));
+fn visit(space: SpaceId, url: &str, done: oneshot::Sender<String>) {
+    let url = url.to_string();
+    super::contexts::with(space, move |context| {
+        let Some(manager) = context.cookie_manager(None) else { return };
+        let collected = Arc::new(Collected { pairs: Mutex::default(), done: Mutex::new(Some(done)) });
+        let mut visitor = Visitor::new(collected);
+        manager.visit_url_cookies(Some(&url.as_str().into()), 1, Some(&mut visitor));
+    });
 }
 
-/// The `Cookie` header for `url`, `HttpOnly` cookies included.
-pub async fn header_for(url: &str) -> Option<String> {
+/// The `Cookie` header for `url` in a space, `HttpOnly` cookies included.
+pub async fn header_for(space: SpaceId, url: &str) -> Option<String> {
     let (done, answer) = oneshot::channel();
-    visit(url, done);
+    visit(space, url, done);
     let header = tokio::time::timeout(Duration::from_secs(2), answer).await.ok()?.ok()?;
     Some(header).filter(|h| !h.is_empty())
 }

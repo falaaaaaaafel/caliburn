@@ -9,11 +9,12 @@ use std::sync::atomic::Ordering;
 use cef::*;
 
 use super::{certs, history, insecure};
-use super::view::{View, ViewId, browser_settings, lock};
+use super::view::{View, ViewId, ViewKind, browser_settings, lock};
 use super::{emit, hardware_failed, opt_text, text};
 use crate::system::file_drag::dnd_log;
 use crate::services;
 use crate::sites::{Plain, Recording};
+use crate::spaces::SpaceId;
 
 /// How long the https version of an http address may take to answer. Slow lines need a while.
 const HTTPS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
@@ -82,6 +83,9 @@ pub enum EngineEvent {
     Popup { opener: ViewId, popup: View, foreground: bool },
     PopupBlocked { view: ViewId, url: String },
     OpenTab { opener: ViewId, url: String, foreground: bool },
+    /// The page asked for an address of a site that belongs in another space. It was not loaded.
+    /// `tab`: in a new tab, in front or not.
+    Elsewhere { view: ViewId, url: String, space: SpaceId, asked: bool, tab: Option<bool> },
     InstallScript { url: String },
     OpenExternal { view: ViewId, url: String },
     DownloadsChanged,
@@ -89,7 +93,7 @@ pub enum EngineEvent {
     Recording { view: ViewId },
     Ime { view: ViewId, x: i32, y: i32, width: i32, height: i32 },
     /// Another `caliburn` was started for this profile.
-    Relaunched { args: Vec<String>, app: Option<String> },
+    Relaunched { args: Vec<String>, app: Option<String>, space: Option<SpaceId> },
 }
 
 impl EngineEvent {
@@ -118,6 +122,7 @@ impl EngineEvent {
             | Self::Ask { view, .. }
             | Self::Unask { view }
             | Self::PopupBlocked { view, .. }
+            | Self::Elsewhere { view, .. }
             | Self::Recording { view }
             | Self::OpenExternal { view, .. }
             | Self::Ime { view, .. } => Some(*view),
@@ -328,6 +333,8 @@ wrap_display_handler! {
             if url == history::BLANK && lock(&self.view.url).as_str() != url && self.view.cdp.main_context().is_none() {
                 return; // The empty document every tab starts with.
             }
+            // Also if it is only another place on the same page, which starts no load.
+            self.view.arrived(&url);
             {
                 let mut current = lock(&self.view.url);
                 if services::host_of(&current) != services::host_of(&url) {
@@ -405,13 +412,16 @@ wrap_life_span_handler! {
                 emit(EngineEvent::PopupBlocked { view: self.view.id, url });
                 return 1;
             }
+            let foreground = target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+            if self.view.leads_elsewhere(&url, user_gesture == 1, Some(foreground)) {
+                return 1;
+            }
             let (Some(info), Some(client), Some(settings)) = (window_info, client, settings) else { return 1 };
             // A real window with its opener: sign-in pop-ups depend on it.
             let popup = View::for_popup(&self.view);
             *info = popup.window_info();
             *client = Some(CaliburnClient::new(popup.clone()));
             *settings = browser_settings();
-            let foreground = target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
             emit(EngineEvent::Popup { opener: self.view.id, popup, foreground });
             0
         }
@@ -459,6 +469,7 @@ wrap_load_handler! {
                 self.view.hold_frame();
                 *lock(&self.view.upgraded_from) = None;
                 self.view.drop_placeholder(&url);
+                self.view.arrived(&url);
             }
             // Anti-annoyance scriptlets must run in the page's own world, as early as possible.
             let page = self.view.current_url();
@@ -473,6 +484,7 @@ wrap_load_handler! {
             let url = text(frame.url());
             // Error pages finish without having started, and nobody else says that the address is theirs now.
             self.view.drop_placeholder(&url);
+            self.view.arrived(&url);
             let failed = lock(&self.view.failed).take().is_some_and(|failed| failed == url);
             if failed {
                 lock(&self.view.url).clone_from(&url);
@@ -514,6 +526,17 @@ wrap_load_handler! {
 }
 
 impl View {
+    /// `url` belongs in another space, and is taken there. `tab`: see [`EngineEvent::Elsewhere`].
+    fn leads_elsewhere(&self, url: &str, gesture: bool, tab: Option<bool>) -> bool {
+        // An extension's own window may go where it likes, but the tabs it opens are tabs like any other.
+        if self.kind != ViewKind::Tab && tab.is_none() {
+            return false;
+        }
+        let Some(space) = services::get().sites.other_space(url, self.space, &self.current_url()) else { return false };
+        emit(EngineEvent::Elsewhere { view: self.id, url: url.to_string(), space, asked: gesture || self.is_asked_for(), tab });
+        true
+    }
+
     /// The https version of a page failed: ask the user before anything goes out over http.
     /// Whether that page is on its way now.
     pub(super) fn no_https(&self, failed: &str, why: insecure::Why) -> bool {
@@ -551,6 +574,10 @@ wrap_request_handler! {
                 return 1;
             }
             let get = text(request.method()) == "GET";
+            // What a form sends stays here: over there it would arrive without its contents.
+            if get && self.view.leads_elsewhere(&url, user_gesture == 1, None) {
+                return 1;
+            }
             let path = url.split(['?', '#']).next().unwrap_or_default();
             if get && user_gesture == 1 && (path.ends_with(".user.js") || path.ends_with(".user.css")) {
                 emit(EngineEvent::InstallScript { url });
@@ -587,14 +614,17 @@ wrap_request_handler! {
 
         fn on_open_urlfrom_tab(
             &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, target_url: Option<&CefString>,
-            target_disposition: WindowOpenDisposition, _user_gesture: i32,
+            target_disposition: WindowOpenDisposition, user_gesture: i32,
         ) -> i32 {
             let foreground = match target_disposition {
                 WindowOpenDisposition::NEW_BACKGROUND_TAB => false,
                 WindowOpenDisposition::NEW_FOREGROUND_TAB | WindowOpenDisposition::NEW_WINDOW => true,
                 _ => return 0,
             };
-            emit(EngineEvent::OpenTab { opener: self.view.id, url: opt_text(target_url), foreground });
+            let url = opt_text(target_url);
+            if !self.view.leads_elsewhere(&url, user_gesture == 1, Some(foreground)) {
+                emit(EngineEvent::OpenTab { opener: self.view.id, url, foreground });
+            }
             1
         }
 
@@ -602,7 +632,7 @@ wrap_request_handler! {
             &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
             _is_navigation: i32, _is_download: i32, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
-            super::pages::bridge_requests(request, request_initiator).or_else(|| Some(Resources::new(self.view.clone())))
+            super::pages::bridge_requests(self.view.space, request, request_initiator).or_else(|| Some(Resources::new(self.view.clone())))
         }
 
         fn auth_credentials(
@@ -989,7 +1019,7 @@ wrap_download_handler! {
             let (Some(item), Some(callback)) = (download_item, callback) else { return 0 };
             let page = browser.and_then(|b| b.main_frame()).map(|f| text(f.url())).unwrap_or_default();
             lock(&self.view.downloading).insert(item.id());
-            services::get().downloads.begin(item, &opt_text(suggested_name), &page, callback);
+            services::get().downloads.begin(self.view.space, item, &opt_text(suggested_name), &page, callback);
             1
         }
 

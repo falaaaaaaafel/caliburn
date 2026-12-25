@@ -12,6 +12,7 @@ use super::super::{App, model, prompts, update_model, windows};
 use super::store::{self, Item, Kind};
 use super::{clock, focus, letter_of};
 use crate::services::db;
+use crate::spaces::SpaceId;
 use crate::storage::db::Database;
 use crate::storage::topsites_db::site_host;
 use crate::system::{memory, notifications, region, weather};
@@ -154,11 +155,11 @@ fn count(n: u64) -> String {
 
 /// Sites that are often visited: one address for each, without those that were hidden and those that have
 /// an icon already.
-fn suggestions(db: &Database, home: &store::Home) -> Vec<String> {
+fn suggestions(db: &Database, space: SpaceId, home: &store::Home) -> Vec<String> {
     let mut known = db.hidden_hosts().unwrap_or_default();
     known.extend(home.items().filter(|item| item.kind == Kind::Site).filter_map(|item| site_host(&item.url)));
     let mut found = Vec::new();
-    for site in db.shortcut_candidates(200).unwrap_or_default() {
+    for site in db.shortcut_candidates(space, 200).unwrap_or_default() {
         let Some(host) = site_host(&site.url).filter(|host| !known.contains(host)) else { continue };
         let Ok(url) = url::Url::parse(&site.url) else { continue };
         known.push(host);
@@ -555,8 +556,8 @@ impl App {
         }
         let (sleeping, tabs) = {
             let strip = self.strip.borrow();
-            let sleeping = strip.tabs.iter().filter(|tab| tab.view.is_none() && !tab.is_home()).count();
-            (sleeping, strip.tabs.len())
+            let sleeping = strip.all().filter(|tab| tab.view.is_none() && !tab.is_home()).count();
+            (sleeping, strip.all().count())
         };
         let home = self.ui.global::<Home>();
         home.set_statistics(HomeStatistics {
@@ -614,8 +615,8 @@ impl App {
 
     fn show_closed(&self) {
         let closed: Vec<_> = {
-            let closed = self.closed.borrow();
-            closed.iter().enumerate().rev().take(MOST_RECENT).map(|(n, one)| (n, one.tab.title.clone(), one.tab.url.clone())).collect()
+            let (closed, space) = (self.closed.borrow(), self.space());
+            closed.iter().enumerate().rev().filter(|(_, one)| one.space == space).take(MOST_RECENT).map(|(n, one)| (n, one.tab.title.clone(), one.tab.url.clone())).collect()
         };
         let links = closed.into_iter().map(|(n, title, url)| {
             let place = site_host(&url).unwrap_or_default();
@@ -640,7 +641,10 @@ impl App {
     }
 
     fn show_suggested(&self) {
-        let found = self.with_home(|home| suggestions(&db(), home));
+        let found = {
+            let space = self.space();
+            self.with_home(|home| suggestions(&db(), space, home))
+        };
         let shown = self.has_widget(Kind::Suggested);
         let links = found.iter().enumerate().map(|(n, url)| {
             if shown {
@@ -744,6 +748,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spaces::FIRST;
 
     fn forecast() -> weather::Weather {
         // Midnight of the 15th of December 2026, a Tuesday, in a place three hours ahead of UTC.
@@ -799,11 +804,11 @@ mod tests {
         for (url, visits) in
             [("https://often.test/deep?q=1", 5), ("https://often.test/", 4), ("https://there.test/x", 3), ("https://hidden.test/", 2), ("http://www.once.test:8080/", 1)]
         {
-            (0..visits).for_each(|_| db.record_visit(url, "").unwrap());
+            (0..visits).for_each(|_| db.record_visit(FIRST, url, "").unwrap());
         }
         db.hide_host("hidden.test").unwrap();
         let mut home = store::Home::default();
         home.add(Item::site("https://www.there.test/", ""), 0);
-        assert_eq!(suggestions(&db, &home), ["https://often.test/", "http://www.once.test:8080/"]);
+        assert_eq!(suggestions(&db, FIRST, &home), ["https://often.test/", "http://www.once.test:8080/"]);
     }
 }

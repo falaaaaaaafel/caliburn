@@ -48,6 +48,15 @@ pub(super) fn is_stale(fetched_at: i64, now: i64) -> bool {
     now - fetched_at >= FRESH_SECS
 }
 
+/// Forget the icons of sites that nothing in this profile names any more: they tell where the user has been.
+pub fn forget_icons() -> anyhow::Result<()> {
+    let hosts = services::db().forget_favicons()?;
+    let dir = favicons::cache_dir();
+    hosts.iter().for_each(|host| favicons::forget(&dir, host));
+    super::on_every_window(|app| app.tab_icons.borrow_mut().clear());
+    Ok(())
+}
+
 fn image_of(rgba: &[u8]) -> Option<slint::Image> {
     let size = tab_icons::SIZE;
     (rgba.len() == (size * size * 4) as usize).then(|| slint::Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, size, size)))

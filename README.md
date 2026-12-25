@@ -12,7 +12,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 **Safety**
 
-- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 31 checks pass.
+- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 31 checks pass, in the first space and in a second one.
 - **A yes cannot be stolen.** A question from a page takes a yes only after half a second of calm, so a page that makes you hammer on Enter or click twice gains nothing.
 - **No sandbox, no browser.** Where the system does not allow Chromium's sandbox, Caliburn explains how to allow it and does not start. There is no switch to go on without it.
 - **Encryption, or your permission.** Every public site is asked for https. If that fails, Caliburn stops and asks; it never falls back in silence. Your answer counts for that site until you close the browser.
@@ -26,6 +26,17 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - **The home network is off limits.** What a page can make Caliburn download (icons, cover art) cannot come from your router, your printer or this computer.
 - **An icon is not trusted either.** A vector icon can ask for files on your computer or for hours of work. Only Chromium draws those, inside its sandbox; everything else is unpacked with limits.
 - **Every built-in page has its own key**, good for its own work only. A hole in the reader does not lead to your passwords.
+
+**Spaces**
+
+- One browser, several lives: work, family, the bank. Each space has its own logins, cookies and site data, its own tabs and history, and a home screen of its own. Bookmarks, saved passwords and settings are shared.
+- The wall between them is Chromium's own: each space is a profile with a folder of its own. [`tests/spaces`](tests/spaces/run.py) tries to get over it with pages, an embedded tracker and an extension, and finds nothing.
+- With more than one space, a small coloured sign stands in the island. Click it for the list, or press `Ctrl+Alt+S`; `Ctrl+Alt+1` to `9` goes straight to one. Over the cards, two fingers to the side turn to the next space.
+- A site can always open in one space: choose it in the site panel. A link to your bank then opens in the space of the bank, and the island tells you, with a button to undo it.
+- The page with that link gains nothing. What it opens over there counts as coming from a foreign site, so cookies that are meant to stay at home stay at home. Without a click, no page, script or extension opens anything over there; you are asked.
+- Extensions run in a space only if you let them, and see nothing of the other spaces.
+- If a page in another space uses the camera or the microphone, the light says so in the space you are in.
+- Delete a space, and its logins, history and tabs are gone.
 
 **Liquid Glass**
 
@@ -64,8 +75,9 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 | In 1100 MB | |
 |---|---|
-| A 720p video and four sleeping tabs | about 600 MB |
-| Most used, while five heavy tabs opened | about 1000 MB |
+| A 720p video and four sleeping tabs | about 630 MB |
+| The same, spread over three spaces | about 660 MB |
+| Most used, while five heavy tabs opened | up to 1065 MB |
 | Frames dropped by the video, without a graphics card | none of 299 |
 | A sleeping tab is back after | 0.3 to 0.4 s |
 | Ten more tabs, one after another | all open, nothing ended by Linux |
@@ -83,7 +95,7 @@ The pages are made up, but as heavy as real ones. They come from the same comput
 
 ## Planned
 
-Spaces with separate logins, encrypted DNS, more phishing protection that works on your computer alone, a bank mode, and Tor spaces.
+Encrypted DNS, more phishing protection that works on your computer alone, a bank mode, and Tor spaces.
 
 ## Build
 

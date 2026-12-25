@@ -88,9 +88,10 @@ impl App {
         let split = self.strip.borrow().panes().len() > 1;
         let vertical = self.shell().get_vertical();
         m.add("new-tab", "New tab", i.get_add(), "Ctrl+T");
-        m.add_if(!self.closed.borrow().is_empty(), "reopen-tab", "Reopen closed tab", i.get_history(), "Ctrl+Shift+T");
+        m.add_if(self.has_closed(), "reopen-tab", "Reopen closed tab", i.get_history(), "Ctrl+Shift+T");
         m.add("split", if split { "Close split view" } else { "Split view" }, i.get_split(), "Ctrl+\\");
         m.add("cards", "All tabs", i.get_cards(), "Ctrl+Shift+A");
+        m.add("spaces", "Spaces", i.get_container(), "Ctrl+Alt+S");
         m.add("tabs-beside", if vertical { "No tabs at the side" } else { "Tabs at the side" }, i.get_sidebar(), "Ctrl+Shift+E");
         m.line();
         m.add("open-history", "History", i.get_history(), "Ctrl+H");
@@ -164,7 +165,7 @@ impl App {
             m.add("close", "Close", i.get_close(), "Ctrl+W");
             m.add_if(strip.tabs.len() > 1, "close-others", "Close other tabs", SharedString::new(), "");
             m.add_if(strip.tabs.last().is_some_and(|t| t.id != id), "close-after", "Close tabs after this one", SharedString::new(), "");
-            m.add_if(!self.closed.borrow().is_empty(), "reopen", "Reopen closed tab", i.get_history(), "Ctrl+Shift+T");
+            m.add_if(self.has_closed(), "reopen", "Reopen closed tab", i.get_history(), "Ctrl+Shift+T");
         }
         self.anchor_at_pointer();
         self.open_context(Target::Tab(id), m);
@@ -281,7 +282,7 @@ impl App {
     }
 
     pub(super) fn open_extension_menu(&self, id: &str) {
-        let Some(entry) = self.services.extensions.get(id) else { return };
+        let Some(entry) = self.services.extensions.get(self.space(), id) else { return };
         let i = self.ui.global::<Icons>();
         let mut m = Rows(Vec::new());
         m.add_if(entry.info.options.is_some(), "options", "Options", i.get_tune(), "");
@@ -382,7 +383,7 @@ impl App {
             },
             Target::Extension(id) => match command {
                 "options" => {
-                    if let Some(url) = self.services.extensions.get(&id).and_then(|e| e.info.options.as_ref().map(|p| e.url(p))) {
+                    if let Some(url) = self.services.extensions.get(self.space(), &id).and_then(|e| e.info.options.as_ref().map(|p| e.url(p))) {
                         self.open_tab(&url, true);
                     }
                 }
@@ -434,16 +435,19 @@ impl App {
 
     fn run_page_menu(&self, view: &View, c: &MenuContext, command: &str) {
         match command {
-            "link-tab" => self.open_tab_from(view.id, &c.link, true),
-            "link-background" => self.open_tab_from(view.id, &c.link, false),
+            "link-tab" => self.open_from_page(view.id, &c.link, true),
+            "link-background" => self.open_from_page(view.id, &c.link, false),
             "link-split" => {
+                if self.link_opens_elsewhere(view.id, &c.link, true) {
+                    return;
+                }
                 let opener = self.strip.borrow_mut().by_view(view.id).map(|t| t.id);
                 let id = self.add_tab(super::Tab { opener, ..super::Tab::new(&c.link) }, false);
                 self.split_with(Some(id));
             }
             "copy-link" => clipboard::copy_text(&c.link),
             "save-link" => self.download(&c.link),
-            "image-tab" => self.open_tab_from(view.id, &c.image, true),
+            "image-tab" => self.open_from_page(view.id, &c.image, true),
             "copy-image" => self.copy_image(view, &c.image),
             "copy-image-address" => clipboard::copy_text(&c.image),
             "save-image" => self.download(&c.image),
@@ -458,7 +462,7 @@ impl App {
             "select-all" => self.run_frame(|f| f.select_all()),
             "search" => {
                 let url = self.services.config().search_url(c.selection.trim());
-                self.open_tab_from(view.id, &url, true);
+                self.open_from_page(view.id, &url, true);
             }
             "inspect" => view.show_dev_tools(Some((c.x, c.y))),
             "learn-word" => {

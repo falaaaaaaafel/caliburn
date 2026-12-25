@@ -15,6 +15,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use super::{App, on_ui_thread, on_view, windows};
 use crate::cef_engine::{self, View, ViewId, cdp};
 use crate::services;
+use crate::spaces::SpaceId;
 use crate::system::{desktop, favicons, pictures, tab_icons};
 use crate::ui::{InstallOffer, MenuRow};
 use crate::webapps::{self, Manifest, WebApp};
@@ -56,18 +57,34 @@ pub fn forget_installed() {
     INSTALLED.with(|i| *i.borrow_mut() = None);
 }
 
-fn installed_for(url: &str) -> Option<WebApp> {
+/// A space is deleted, and the apps with its logins with it.
+pub fn uninstall_all_of(space: SpaceId) {
+    let Some(data) = data_dir() else { return };
+    let profile = services::get().profile_id.as_str();
+    let gone: Vec<WebApp> = installed().into_iter().filter(|a| a.profile == profile && a.space == space).collect();
+    for app in &gone {
+        if let Err(err) = webapps::uninstall(&data, &app.id) {
+            eprintln!("caliburn: {} was not removed: {err:#}", app.name);
+        }
+    }
+    if !gone.is_empty() {
+        crate::system::desktop::refresh_caches(&data);
+        forget_installed();
+    }
+}
+
+fn installed_for(url: &str, space: SpaceId) -> Option<WebApp> {
     let origin = tab_icons::origin_of(url)?;
     let profile = services::get().profile_id.as_str();
-    installed().into_iter().find(|a| a.profile == profile && tab_icons::origin_of(&a.url).as_deref() == Some(&origin))
+    installed().into_iter().find(|a| a.profile == profile && a.space == space && tab_icons::origin_of(&a.url).as_deref() == Some(&origin))
 }
 
 /// The app an `--app` window runs: the installed one, or one made up from the address.
-pub fn app_for(url: &str) -> WebApp {
+pub fn app_for(url: &str, space: SpaceId) -> WebApp {
     let profile = services::get().profile_id.clone();
-    let id = webapps::app_id(url, &profile);
+    let id = webapps::app_id(url, &profile, space);
     let name = installed().into_iter().find(|a| a.id == id).map(|a| a.name);
-    WebApp { name: name.unwrap_or_else(|| services::host_of(url)), id, url: url.to_string(), profile }
+    WebApp { name: name.unwrap_or_else(|| services::host_of(url)), id, url: url.to_string(), profile, space }
 }
 
 pub fn installed_icon(id: &str) -> Option<slint::Image> {
@@ -117,6 +134,11 @@ struct Prepared {
 }
 
 static PREPARED: Mutex<Vec<(String, Instant, Prepared)>> = Mutex::new(Vec::new());
+
+/// The same page in another space makes another app.
+fn key_of(space: SpaceId, url: &str) -> String {
+    format!("{space} {url}")
+}
 
 fn cached(url: &str) -> Option<Prepared> {
     let mut cache = PREPARED.lock().ok()?;
@@ -263,7 +285,7 @@ async fn build(view: &View, url: &str, title: &str, manifest: Manifest, links: O
     candidates.extend(origin.as_ref().map(|o| format!("{o}/favicon.ico")));
     let start = manifest.start_url.as_deref().and_then(|s| webapps::app_url(s).ok()).unwrap_or(provisional.url);
     let name = [manifest.name, webapps::clean_name(title), host.clone()].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-    let app = WebApp { id: webapps::app_id(&start, &provisional.profile), name, url: start, profile: provisional.profile };
+    let app = WebApp { id: webapps::app_id(&start, &provisional.profile, provisional.space), name, url: start, ..provisional };
 
     // A public page must not make Caliburn probe the local network; a page in it may use its own host.
     let public = url::Url::parse(url).is_ok_and(|u| crate::system::net::is_public(&u));
@@ -295,7 +317,7 @@ fn image_of(prepared: &Prepared) -> Option<slint::Image> {
 impl App {
     /// What the address bar and the menu offer for the page at `url`.
     pub(super) fn can_install(&self, url: &str) -> bool {
-        !self.is_app() && (url.starts_with("https://") || url.starts_with("http://")) && installed_for(url).is_none()
+        !self.is_app() && (url.starts_with("https://") || url.starts_with("http://")) && installed_for(url, self.space()).is_none()
     }
 
     /// Ask at once, from what the tab knows; the site's manifest and icon follow.
@@ -311,15 +333,15 @@ impl App {
         let Ok(start) = webapps::app_url(&url) else {
             return self.toast("Only web pages can be installed as apps.");
         };
-        let profile = self.services.profile_id.clone();
+        let (profile, space) = (self.services.profile_id.clone(), view.space);
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-        if let Some(ready) = cached(&url) {
+        if let Some(ready) = cached(&key_of(view.space, &url)) {
             let image = image_of(&ready);
             return self.show_offer(Open { token, view: view.id, origin: tab_icons::origin_of(&url), app: ready.app.clone(), icon: Some(ready.icon.clone()), shown_name: String::new(), _lookup: None }, image, false);
         }
         let name = [webapps::clean_name(&title), services::host_of(&url)].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        let provisional = WebApp { id: webapps::app_id(&start, &profile), name, url: start, profile };
-        let (id, key, origin) = (view.id, url.clone(), tab_icons::origin_of(&url));
+        let provisional = WebApp { id: webapps::app_id(&start, &profile, space), name, url: start, profile, space };
+        let (id, key, origin) = (view.id, key_of(view.space, &url), tab_icons::origin_of(&url));
         let task = self.services.runtime.spawn({
             let provisional = provisional.clone();
             async move {
@@ -432,8 +454,8 @@ impl App {
                 forget_installed();
                 match result {
                     Ok(()) => {
-                        let (message, url) = (format!("{} is installed.", app.name), app.url.clone());
-                        owner.toast_with(&message, "Open", move |_| super::open_app_window(&url));
+                        let (message, url, space) = (format!("{} is installed.", app.name), app.url.clone(), app.space);
+                        owner.toast_with(&message, "Open", move |_| super::open_app_window(&url, space));
                     }
                     Err(err) => owner.error(&format!("The app was not installed: {err:#}")),
                 }
@@ -469,9 +491,10 @@ impl App {
 
     pub(super) fn open_in_browser(&self) {
         let url = self.strip.borrow().active_tab().map(|t| t.url.clone());
+        let space = self.space();
         if let Some(url) = url {
             on_ui_thread(move |_| {
-                super::in_browser(|browser| browser.open_tab(&url, true));
+                super::in_browser(|browser| browser.show_in(space, &url));
             });
         }
     }
@@ -601,7 +624,7 @@ mod tests {
     #[test]
     fn a_finished_offer_is_reused_for_the_same_page_only() {
         let prepared = |genuine| Prepared {
-            app: WebApp { id: "caliburn-app-x-1".into(), name: "X".into(), url: "https://x.test/".into(), profile: "default".into() },
+            app: WebApp { id: "caliburn-app-x-1".into(), name: "X".into(), url: "https://x.test/".into(), profile: "default".into(), space: 1 },
             icon: Vec::new(),
             pixels: None,
             genuine,

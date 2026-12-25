@@ -5,10 +5,14 @@
 //! not outlive the process, so every enabled extension is loaded again at
 //! start (its stored data is kept by Chromium). Disabling goes through a tiny
 //! helper extension, because unloading over DevTools would erase that data.
+//!
+//! What is installed is one list for the whole profile. But an extension runs in
+//! each space on its own, with its own storage, and knows only the tabs there:
+//! to it, the other spaces do not exist.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -16,9 +20,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::crx::{self, Info};
-use crate::cef_engine::view::{Geometry, ViewKind};
-use crate::cef_engine::{View, ViewId, cdp, pipe};
+use crate::cef_engine::{View, ViewId, cdp, contexts, pipe};
 use crate::services::{self, db};
+use crate::spaces::{SpaceId, own_key};
 use crate::storage::browser_db::ChromeExtensionRecord;
 use crate::storage::db::now;
 
@@ -30,6 +34,8 @@ const HELPER_FILES: [(&str, &str); 3] = [
 ];
 const STORE: &str = "https://clients2.google.com/service/update2/crx";
 const MAX_PACKAGE: usize = 256 << 20;
+/// Which version of [`crx::shim_mark`] the background scripts of a space were registered with.
+pub const WORKERS: &str = "extension-workers";
 /// For tabs Chromium has not numbered (yet).
 const UNKNOWN_TAB: i64 = 1 << 30;
 
@@ -51,17 +57,41 @@ pub struct TabInfo {
 pub struct Entry {
     pub record: ChromeExtensionRecord,
     pub info: Info,
-    pub loaded: bool,
     pub error: Option<String>,
+    /// What it is in the space that was asked about.
+    pub here: Here,
+}
+
+/// An extension in one space.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    pub loaded: bool,
     pub badge: String,
     /// `action.setPopup`: `Some("")` means "no pop-up".
     popup: Option<String>,
     listens: HashSet<String>,
+    error: Option<String>,
+}
+
+/// What belongs to one space whose extensions were started.
+#[derive(Default)]
+struct Room {
+    helper: Option<View>,
+    here: HashMap<String, Here>,
+    tabs: Vec<TabInfo>,
+    /// `(view, Chromium's tab number)`.
+    numbers: Vec<(ViewId, i64)>,
+}
+
+impl Room {
+    fn number(&self, view: ViewId) -> i64 {
+        self.numbers.iter().find(|(v, _)| *v == view).map_or(UNKNOWN_TAB + i64::from(view), |(_, n)| *n)
+    }
 }
 
 impl Entry {
     pub fn popup_url(&self) -> Option<String> {
-        let page = self.popup.clone().or_else(|| self.info.popup.clone()).filter(|p| !p.is_empty())?;
+        let page = self.here.popup.clone().or_else(|| self.info.popup.clone()).filter(|p| !p.is_empty())?;
         Some(self.url(&page))
     }
 
@@ -89,16 +119,14 @@ pub struct Row {
 pub struct Manager {
     dir: PathBuf,
     entries: Mutex<Vec<Entry>>,
-    helper: Mutex<Option<View>>,
-    tabs: RwLock<Vec<TabInfo>>,
-    /// `(view, Chromium's tab number)`.
-    numbers: RwLock<Vec<(ViewId, i64)>>,
+    rooms: Mutex<HashMap<SpaceId, Room>>,
+    listed: Once,
     /// Installs, updates and removals one at a time.
     work: tokio::sync::Mutex<()>,
 }
 
-fn load(dir: &Path) -> Result<String> {
-    let reply = pipe::call("Extensions.loadUnpacked", json!({ "path": dir }))?;
+fn load(space: SpaceId, dir: &Path) -> Result<String> {
+    let reply = contexts::in_space(space, || pipe::call("Extensions.loadUnpacked", json!({ "path": dir })))?;
     Ok(reply["id"].as_str().context("Chromium did not load the extension")?.to_string())
 }
 
@@ -113,6 +141,23 @@ async fn evaluate(view: &View, code: String) -> Result<Value> {
     Ok(reply.pointer("/result/value").cloned().unwrap_or(Value::Null))
 }
 
+async fn ask(helper: &View, call: &str) -> Result<Value> {
+    for _ in 0..50 {
+        if evaluate(helper, "typeof caliburn === 'object'".into()).await.is_ok_and(|v| v == true) {
+            return evaluate(helper, format!("caliburn.{call}")).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("the extension helper is not ready")
+}
+
+fn entry_for(record: ChromeExtensionRecord) -> Entry {
+    match crx::info(Path::new(&record.dir)) {
+        Ok(info) => Entry { record, info, error: None, here: Here::default() },
+        Err(err) => Entry { info: Info { name: record.name.clone(), ..Info::default() }, record, error: Some(format!("{err:#}")), here: Here::default() },
+    }
+}
+
 fn data_url(path: &Path) -> Option<String> {
     use base64::Engine as _;
     let bytes = std::fs::read(path).ok().filter(|b| b.len() < 512 << 10)?;
@@ -122,18 +167,16 @@ fn data_url(path: &Path) -> Option<String> {
 
 impl Manager {
     pub fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            entries: Mutex::default(),
-            helper: Mutex::default(),
-            tabs: RwLock::default(),
-            numbers: RwLock::default(),
-            work: tokio::sync::Mutex::new(()),
-        }
+        Self { dir, entries: Mutex::default(), rooms: Mutex::default(), listed: Once::new(), work: tokio::sync::Mutex::new(()) }
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Lock order: the entries before the rooms.
+    fn rooms(&self) -> MutexGuard<'_, HashMap<SpaceId, Room>> {
+        self.rooms.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn change(&self, id: &str, f: impl FnOnce(&mut Entry)) {
@@ -143,16 +186,42 @@ impl Manager {
         crate::app::on_ui_thread(|app| app.extensions_changed());
     }
 
-    pub fn entries(&self) -> Vec<Entry> {
-        self.lock().clone()
+    fn change_here(&self, space: SpaceId, id: &str, f: impl FnOnce(&mut Here)) {
+        if let Some(room) = self.rooms().get_mut(&space) {
+            f(room.here.entry(id.to_string()).or_default());
+        }
+        crate::app::on_ui_thread(|app| app.extensions_changed());
     }
 
-    pub fn get(&self, id: &str) -> Option<Entry> {
+    /// What is installed, and how it is in this space.
+    pub fn entries(&self, space: SpaceId) -> Vec<Entry> {
+        let mut entries = self.lock().clone();
+        if let Some(room) = self.rooms().get(&space) {
+            for entry in &mut entries {
+                entry.here = room.here.get(&entry.record.id).cloned().unwrap_or_default();
+            }
+        }
+        entries
+    }
+
+    pub fn get(&self, space: SpaceId, id: &str) -> Option<Entry> {
+        self.entries(space).into_iter().find(|e| e.record.id == id)
+    }
+
+    fn listed(&self, id: &str) -> Option<Entry> {
         self.lock().iter().find(|e| e.record.id == id).cloned()
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        self.entries()
+    /// Everything that is installed or about to be, and Caliburn's helper.
+    pub fn ids(&self) -> HashSet<String> {
+        let mut ids: HashSet<String> = self.lock().iter().map(|e| e.record.id.clone()).collect();
+        ids.extend(db().chrome_extensions().unwrap_or_default().into_iter().map(|r| r.id));
+        ids.insert(HELPER_ID.into());
+        ids
+    }
+
+    pub fn rows(&self, space: SpaceId) -> Vec<Row> {
+        self.entries(space)
             .into_iter()
             .map(|e| Row {
                 permissions: crx::describe(&e.info),
@@ -165,68 +234,71 @@ impl Manager {
                 description: e.record.description,
                 enabled: e.record.enabled,
                 pinned: e.record.pinned,
-                error: e.error,
+                error: e.error.or(e.here.error),
             })
             .collect()
     }
 
-    /// Load what is installed. Blocking; run once after the engine started.
-    pub fn start(&self) {
-        self.clean_up();
-        let records = db().chrome_extensions().unwrap_or_default();
-        if records.is_empty() {
-            return;
-        }
-        if let Err(err) = self.ensure_helper() {
+    /// Read what is installed. Once, before the first is loaded.
+    fn list(&self) {
+        self.listed.call_once(|| {
+            self.clean_up();
+            let records = db().chrome_extensions().unwrap_or_default();
+            for record in records {
+                // Only what Caliburn itself unpacked; a developer's folder is left as it is.
+                if record.source == "store"
+                    && let Err(err) = crx::refresh(Path::new(&record.dir))
+                {
+                    eprintln!("caliburn: {} was not brought up to date: {err:#}", record.name);
+                }
+                self.put(entry_for(record));
+            }
+        });
+    }
+
+    /// Whether there is anything to start in this space.
+    pub fn wanted_in(&self, space: SpaceId) -> bool {
+        let allowed = services::get().spaces.get(space).is_some_and(|s| s.extensions);
+        allowed && !pipe::is_closed() && db().chrome_extensions().is_ok_and(|all| !all.is_empty())
+    }
+
+    /// Load what is installed into a space. Blocking; before the space's first page.
+    pub fn start(&'static self, space: SpaceId) {
+        self.list();
+        if let Err(err) = self.ensure_helper(space) {
             eprintln!("caliburn: the extension helper did not start: {err:#}");
         }
-        let mut changed = Vec::new();
-        for record in records {
-            // Only what Caliburn itself unpacked; a developer's folder is left as it is.
-            if record.source == "store" {
-                match crx::refresh(Path::new(&record.dir)) {
-                    Ok(true) => changed.push(record.id.clone()),
-                    Ok(false) => {}
-                    Err(err) => eprintln!("caliburn: {} was not brought up to date: {err:#}", record.name),
-                }
-            }
-            self.open(record);
+        for entry in self.entries(space).into_iter().filter(|e| e.record.enabled && e.error.is_none()) {
+            self.load_here(space, &entry);
         }
-        for id in changed {
-            if let Err(err) = services::get().runtime.block_on(self.renew_worker(&id)) {
-                eprintln!("caliburn: the extension {id} may still run its old background script: {err:#}");
-            }
+        let awake = services::get().runtime.block_on(async {
+            self.wake(space).await?;
+            self.renew_workers(space).await
+        });
+        if let Err(err) = awake {
+            eprintln!("caliburn: extensions may still run an old background script: {err:#}");
         }
+        self.number_tabs(space);
         crate::app::on_ui_thread(|app| app.extensions_changed());
     }
 
-    /// List an extension and load it if it is enabled.
-    fn open(&self, record: ChromeExtensionRecord) -> Entry {
-        let dir = PathBuf::from(&record.dir);
-        let (info, mut error) = match crx::info(&dir) {
-            Ok(info) => (info, None),
-            Err(err) => (Info { name: record.name.clone(), ..Info::default() }, Some(format!("{err:#}"))),
-        };
-        let id = record.id.clone();
-        let wanted = record.enabled && error.is_none();
-        let mut entry = Entry { record, info, loaded: false, error: error.take(), badge: String::new(), popup: None, listens: HashSet::new() };
-        // Listed before loading: the worker calls the bridge as soon as it starts,
-        // and an unknown caller is turned away.
-        self.put(entry.clone());
-        if wanted {
-            let result = load(&dir);
-            let mut entries = self.lock();
-            if let Some(listed) = entries.iter_mut().find(|e| e.record.id == id) {
-                match result {
-                    Ok(_) => listed.loaded = true,
-                    Err(err) => listed.error = Some(format!("{err:#}")),
-                }
-                entry = listed.clone();
-            }
+    fn load_here(&self, space: SpaceId, entry: &Entry) -> Option<String> {
+        let error = load(space, Path::new(&entry.record.dir)).err().map(|err| format!("{err:#}"));
+        if let Some(room) = self.rooms().get_mut(&space) {
+            let here = room.here.entry(entry.record.id.clone()).or_default();
+            here.loaded = error.is_none();
+            here.error = error.clone();
         }
-        entry
+        error
     }
 
+    /// The spaces whose extensions run.
+    fn started(&self) -> Vec<SpaceId> {
+        self.rooms().iter().filter(|(_, room)| room.helper.is_some()).map(|(space, _)| *space).collect()
+    }
+
+    /// List an extension. Before it is loaded: its worker calls the bridge as soon as it starts, and an
+    /// unknown caller is turned away. The user chose it, so its code runs at full speed.
     fn put(&self, entry: Entry) {
         let mut entries = self.lock();
         match entries.iter_mut().find(|e| e.record.id == entry.record.id) {
@@ -234,22 +306,36 @@ impl Manager {
             None => entries.push(entry),
         }
         drop(entries);
-        // The user chose it, so its code runs at full speed. Before it is loaded.
         if let Some(services) = services::try_get() {
             services.sites.trust_changed();
         }
     }
 
-    /// Close the helper page before the engine shuts down.
+    /// Close the helper pages before the engine shuts down.
     pub fn stop(&self) {
-        if let Some(view) = self.helper.lock().ok().and_then(|mut h| h.take()) {
-            view.close();
-        }
+        let rooms = std::mem::take(&mut *self.rooms());
+        rooms.into_values().filter_map(|room| room.helper).for_each(|view| view.close());
     }
 
-    fn ensure_helper(&self) -> Result<()> {
-        let mut helper = self.helper.lock().unwrap_or_else(|e| e.into_inner());
-        if helper.is_some() {
+    /// The space is deleted, or wants no extensions any more. What they stored there goes with it.
+    pub fn stop_in(&'static self, space: SpaceId) {
+        let Some(room) = self.rooms().remove(&space) else { return };
+        services::get().runtime.spawn(async move {
+            let Some(helper) = room.helper else { return };
+            for id in room.here.into_iter().filter(|(_, here)| here.loaded).map(|(id, _)| id) {
+                if let Err(err) = ask(&helper, &format!("setEnabled({}, false)", json!(id))).await {
+                    eprintln!("caliburn: an extension did not stop: {err:#}");
+                }
+            }
+            helper.close();
+            crate::app::on_ui_thread(|app| app.extensions_changed());
+        });
+    }
+
+    fn ensure_helper(&self, space: SpaceId) -> Result<()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if self.rooms().get(&space).is_some_and(|room| room.helper.is_some()) {
             return Ok(());
         }
         let dir = self.dir.join("caliburn-helper");
@@ -257,40 +343,48 @@ impl Manager {
         for (name, text) in HELPER_FILES {
             std::fs::write(dir.join(name), text)?;
         }
-        let id = load(&dir)?;
+        let id = load(space, &dir)?;
         if id != HELPER_ID {
             bail!("unexpected helper id {id}");
         }
-        let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
-        let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry, 0, false);
-        view.set_visible(false);
-        *helper = Some(view);
+        let view = View::out_of_sight(space, &format!("chrome-extension://{HELPER_ID}/host.html"));
+        self.rooms().entry(space).or_default().helper = Some(view);
+        Ok(())
+    }
+
+    /// Chromium remembers in every space that an extension was switched off there.
+    async fn wake(&self, space: SpaceId) -> Result<()> {
+        let loaded: Vec<String> = self.entries(space).into_iter().filter(|e| e.here.loaded).map(|e| e.record.id).collect();
+        if !loaded.is_empty() {
+            self.ask_helper(space, format!("wake({})", json!(loaded))).await?;
+        }
         Ok(())
     }
 
     /// Chromium keeps a service worker's script and security policy from when it
     /// was registered. Switching the extension off and on registers it anew and
-    /// keeps its data.
-    async fn renew_worker(&self, id: &str) -> Result<()> {
-        if !self.get(id).is_some_and(|e| e.loaded) {
-            return Ok(()); // A disabled one is registered anew when it is enabled.
+    /// keeps its data. Needed once in each space after Caliburn's own part in it changed.
+    async fn renew_workers(&self, space: SpaceId) -> Result<()> {
+        let (key, now) = (own_key(WORKERS, space), crx::shim_mark());
+        if db().setting(&key)?.is_some_and(|known| known == now) {
+            return Ok(());
         }
-        self.ask_helper(format!("setEnabled({}, false)", json!(id))).await?;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        self.ask_helper(format!("setEnabled({}, true)", json!(id))).await?;
-        Ok(())
+        let loaded: Vec<String> = self.entries(space).into_iter().filter(|e| e.here.loaded && e.record.source == "store").map(|e| e.record.id).collect();
+        for on in [false, true] {
+            for id in &loaded {
+                self.ask_helper(space, format!("setEnabled({}, {on})", json!(id))).await?;
+            }
+            if !on && !loaded.is_empty() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        db().set_setting(&key, &now)
     }
 
-    /// Call a function of the helper page.
-    async fn ask_helper(&self, call: String) -> Result<Value> {
-        let view = self.helper.lock().ok().and_then(|h| h.clone()).context("the extension helper is not running")?;
-        for _ in 0..50 {
-            if evaluate(&view, "typeof caliburn === 'object'".into()).await.is_ok_and(|v| v == true) {
-                return evaluate(&view, format!("caliburn.{call}")).await;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        bail!("the extension helper is not ready")
+    /// Call a function of a space's helper page.
+    async fn ask_helper(&self, space: SpaceId, call: String) -> Result<Value> {
+        let view = self.rooms().get(&space).and_then(|room| room.helper.clone()).context("the extension helper is not running")?;
+        ask(&view, &call).await
     }
 
     // ---------------- Installing ----------------
@@ -301,7 +395,7 @@ impl Manager {
             bail!("this is not an extension address");
         }
         let _one = self.work.lock().await;
-        if self.get(id).is_some_and(|e| e.error.is_none()) {
+        if self.listed(id).is_some_and(|e| e.error.is_none()) {
             bail!("it is already installed");
         }
         let file = download(&format!("{STORE}?response=redirect&prodversion={}&acceptformat=crx3&x=id%3D{id}%26uc", chromium_version())).await?;
@@ -359,33 +453,49 @@ impl Manager {
             pinned: true,
             installed_at: now(),
         };
+        let before = self.listed(id);
+        self.put(Entry { record: record.clone(), info, error: None, here: Here::default() });
+        let name = record.name.clone();
         if pipe::is_closed() {
             // The first one. Chromium was started without the means to run any.
             db().put_chrome_extension(&record)?;
-            let name = record.name.clone();
-            self.put(Entry { record, info, loaded: false, error: None, badge: String::new(), popup: None, listens: HashSet::new() });
             crate::app::on_ui_thread(move |app| {
                 app.extensions_changed();
                 app.toast(&format!("{name} was added. It starts the next time you open Caliburn."));
             });
             return Ok(());
         }
-        let before = self.get(id);
-        let entry = tokio::task::spawn_blocking(move || -> Result<Entry> {
-            self.ensure_helper()?;
-            Ok(self.open(record))
+        let owned = id.to_string();
+        let error = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+            let spaces = services::get().spaces.all();
+            for space in contexts::open_spaces().into_iter().filter(|id| spaces.iter().any(|s| s.id == *id && s.extensions)) {
+                self.ensure_helper(space)?;
+                if let Some(entry) = self.get(space, &owned)
+                    && let Some(error) = self.load_here(space, &entry)
+                {
+                    return Ok(Some(error));
+                }
+            }
+            Ok(None)
         })
-        .await??;
-        if let Some(error) = &entry.error {
+        .await?
+        .unwrap_or_else(|err| Some(format!("{err:#}")));
+        if let Some(error) = error {
+            // It must not run where the list does not name it. What it has stored goes at the end.
+            self.switch_off(id).await;
             match before {
                 Some(old) => self.put(old),
                 None => self.lock().retain(|e| e.record.id != id),
             }
             bail!("{error}");
         }
-        db().put_chrome_extension(&entry.record)?;
-        let name = entry.record.name.clone();
-        self.number_tabs();
+        db().put_chrome_extension(&record)?;
+        for space in self.started() {
+            // It stays off where an earlier attempt switched it off.
+            self.ask_helper(space, format!("setEnabled({}, true)", json!(id))).await?;
+            self.wake(space).await?;
+            self.number_tabs(space);
+        }
         crate::app::on_ui_thread(move |app| {
             app.extensions_changed();
             app.toast(&format!("{name} was added. Reload open pages to use it there."));
@@ -400,36 +510,56 @@ impl Manager {
         if !crate::app::confirm_extension(&info).await {
             return Ok(());
         }
-        if pipe::is_closed() {
-            return self.finish(&crx::unpacked_id(&dir)?, "unpacked", dir, info).await;
-        }
-        let folder = dir.clone();
-        let id = tokio::task::spawn_blocking(move || load(&folder)).await??;
-        self.finish(&id, "unpacked", dir, info).await
+        self.finish(&crx::unpacked_id(&dir)?, "unpacked", dir, info).await
     }
 
     pub async fn set_enabled(&'static self, id: &str, enabled: bool) -> Result<()> {
         let _one = self.work.lock().await;
-        let entry = self.get(id).context("the extension is not installed")?;
-        if pipe::is_closed() {
-            // Nothing runs yet; the next start goes by the list.
-        } else if entry.loaded {
-            self.ask_helper(format!("setEnabled({}, {enabled})", json!(id))).await?;
-        } else if enabled {
-            let dir = PathBuf::from(&entry.record.dir);
-            tokio::task::spawn_blocking(move || load(&dir)).await??;
+        let pinned = self.listed(id).context("the extension is not installed")?.record.pinned;
+        // Spaces that are not open go by the list when they are.
+        if enabled {
+            for space in self.started() {
+                if let Err(err) = self.enable_in(space, id).await {
+                    // In all of them or in none.
+                    self.switch_off(id).await;
+                    return Err(err);
+                }
+            }
+        } else {
+            self.switch_off(id).await;
         }
-        db().set_chrome_extension_flags(id, enabled, entry.record.pinned)?;
+        db().set_chrome_extension_flags(id, enabled, pinned)?;
         self.change(id, |e| {
             e.record.enabled = enabled;
-            e.loaded |= enabled && !pipe::is_closed();
             e.error = None;
         });
         Ok(())
     }
 
+    async fn enable_in(&'static self, space: SpaceId, id: &str) -> Result<()> {
+        let Some(entry) = self.get(space, id) else { return Ok(()) };
+        if entry.here.loaded {
+            return self.ask_helper(space, format!("setEnabled({}, true)", json!(id))).await.map(drop);
+        }
+        if let Some(error) = tokio::task::spawn_blocking(move || self.load_here(space, &entry)).await? {
+            bail!("{error}");
+        }
+        self.wake(space).await
+    }
+
+    /// Switch it off in every space where it runs, also if one of them does not answer.
+    async fn switch_off(&self, id: &str) {
+        for space in self.started() {
+            if self.get(space, id).is_some_and(|entry| entry.here.loaded)
+                && let Err(err) = self.ask_helper(space, format!("setEnabled({}, false)", json!(id))).await
+            {
+                eprintln!("caliburn: an extension did not stop: {err:#}");
+            }
+        }
+    }
+
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
-        let entry = self.get(id).context("the extension is not installed")?;
+        let entry = self.listed(id).context("the extension is not installed")?;
         db().set_chrome_extension_flags(id, entry.record.enabled, pinned)?;
         self.change(id, |e| e.record.pinned = pinned);
         Ok(())
@@ -438,19 +568,25 @@ impl Manager {
     /// Remove the extension, its data and (for store extensions) its files.
     pub async fn remove(&'static self, id: &str) -> Result<()> {
         let _one = self.work.lock().await;
-        let entry = self.get(id).context("the extension is not installed")?;
-        // With the pipe closed Chromium has never heard of it.
-        if entry.error.is_none() && !pipe::is_closed() {
-            if !entry.loaded {
+        self.listed(id).context("the extension is not installed")?;
+        // In a space that is closed its data goes when Caliburn is closed or started, see `contexts::tidy`.
+        for space in self.started() {
+            let Some(entry) = self.get(space, id).filter(|e| e.error.is_none()) else { continue };
+            if !entry.here.loaded {
                 // Chromium only erases the data of extensions it knows.
-                let dir = PathBuf::from(&entry.record.dir);
-                tokio::task::spawn_blocking(move || load(&dir)).await??;
+                let entry = entry.clone();
+                if let Some(error) = tokio::task::spawn_blocking(move || self.load_here(space, &entry)).await? {
+                    bail!("{error}");
+                }
             }
-            if let Err(err) = self.forget_uninstall_url(&entry).await {
+            if let Err(err) = self.forget_uninstall_url(space, &entry).await {
                 eprintln!("caliburn: {} may open a page as it goes: {err:#}", entry.record.name);
             }
             let owned = id.to_string();
-            tokio::task::spawn_blocking(move || pipe::call("Extensions.uninstall", json!({ "id": owned }))).await??;
+            tokio::task::spawn_blocking(move || contexts::in_space(space, || pipe::call("Extensions.uninstall", json!({ "id": owned })))).await??;
+            if let Some(room) = self.rooms().get_mut(&space) {
+                room.here.remove(id);
+            }
         }
         db().delete_chrome_extension(id)?;
         self.lock().retain(|e| e.record.id != id);
@@ -465,15 +601,12 @@ impl Manager {
     /// Clear `runtime.setUninstallURL`. Chromium would open that page in a window
     /// of its own, outside Caliburn. Only the extension itself may clear it, so one
     /// of its files is opened out of sight: the manifest, which runs no code.
-    async fn forget_uninstall_url(&'static self, entry: &Entry) -> Result<()> {
+    async fn forget_uninstall_url(&'static self, space: SpaceId, entry: &Entry) -> Result<()> {
         // A disabled extension's files cannot be opened, yet its page would be.
         // Switched on whatever Caliburn believes: Chromium can disable one itself.
-        tokio::task::spawn_blocking(move || self.ensure_helper()).await??;
-        self.ask_helper(format!("setEnabled({}, true)", json!(entry.record.id))).await?;
-        let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
+        self.ask_helper(space, format!("setEnabled({}, true)", json!(entry.record.id))).await?;
         let url = entry.url("manifest.json");
-        let view = View::open(ViewKind::ExtensionPopup, &url, geometry, 0, false);
-        view.set_visible(false);
+        let view = View::out_of_sight(space, &url);
         let ready = "location.protocol === 'chrome-extension:' && typeof chrome?.runtime?.setUninstallURL === 'function'";
         let mut result = Err(anyhow::anyhow!("its page did not open"));
         for attempt in 1..=50 {
@@ -555,131 +688,69 @@ impl Manager {
 
     // ---------------- Tabs, buttons and events ----------------
 
-    fn number(&self, view: ViewId) -> i64 {
-        let numbers = self.numbers.read().unwrap_or_else(|e| e.into_inner());
-        numbers.iter().find(|(v, _)| *v == view).map_or(UNKNOWN_TAB + i64::from(view), |(_, n)| *n)
+    /// The page an extension means, if it is in the extension's space.
+    pub fn view_of(&self, space: SpaceId, tab: i64) -> Option<ViewId> {
+        let rooms = self.rooms();
+        let room = rooms.get(&space)?;
+        room.tabs.iter().map(|t| t.view).find(|v| room.number(*v) == tab)
     }
 
-    pub fn view_of(&self, tab: i64) -> Option<ViewId> {
-        let tabs = self.tabs.read().ok()?;
-        tabs.iter().map(|t| t.view).find(|v| self.number(*v) == tab)
+    /// `tabs.Tab` objects of a space, with addresses only where the extension may see them.
+    pub fn tabs_for(&self, space: SpaceId, entry: &Entry) -> Vec<Value> {
+        let rooms = self.rooms();
+        let Some(room) = rooms.get(&space) else { return Vec::new() };
+        room.tabs.iter().enumerate().map(|(index, tab)| describe_tab(room, entry, tab, index)).collect()
     }
 
-    /// `tabs.Tab` objects, with addresses only where the extension may see them.
-    pub fn tabs_for(&self, entry: &Entry) -> Vec<Value> {
-        let tabs = self.tabs.read().unwrap_or_else(|e| e.into_inner()).clone();
-        tabs.iter().enumerate().map(|(index, tab)| self.describe_tab(entry, tab, index)).collect()
-    }
-
-    fn describe_tab(&self, entry: &Entry, tab: &TabInfo, index: usize) -> Value {
-        let has = |p: &str| entry.info.permissions.iter().any(|x| x == p);
-        let visible = has("tabs")
-            || (tab.active && has("activeTab"))
-            || entry.info.hosts.iter().any(|h| {
-                h == "<all_urls>"
-                    || super::userscripts::matcher::pattern_regex(h)
-                        .and_then(|r| regex::Regex::new(&r).ok())
-                        .is_some_and(|r| r.is_match(&tab.url))
-            });
-        let mut out = json!({
-            "id": self.number(tab.view), "index": index, "windowId": 1, "active": tab.active, "highlighted": tab.active,
-            "selected": tab.active, "pinned": tab.pinned, "audible": tab.audible, "discarded": tab.sleeping,
-            "autoDiscardable": true, "incognito": false, "groupId": -1, "mutedInfo": { "muted": tab.muted },
-            "status": if tab.loading { "loading" } else { "complete" },
-        });
-        if visible {
-            out["url"] = tab.url.as_str().into();
-            out["title"] = tab.title.as_str().into();
-        }
-        out
-    }
-
-    /// The app's tabs changed: remember them and tell the extensions that listen.
-    pub fn set_tabs(&'static self, new: Vec<TabInfo>) {
-        let old = {
-            let mut tabs = self.tabs.write().unwrap_or_else(|e| e.into_inner());
-            if *tabs == new {
+    /// The tabs of a space changed: remember them and tell its extensions that listen.
+    pub fn set_tabs(&'static self, space: SpaceId, new: Vec<TabInfo>) {
+        let entries = self.entries(space);
+        let (events, unnumbered) = {
+            let mut rooms = self.rooms();
+            let room = rooms.entry(space).or_default();
+            if room.tabs == new {
                 return;
             }
-            std::mem::replace(&mut *tabs, new.clone())
+            let old = std::mem::replace(&mut room.tabs, new);
+            let listeners = entries.iter().filter(|e| e.here.loaded && !e.here.listens.is_empty());
+            let events: Vec<_> = listeners.map(|entry| (entry.record.id.clone(), events(room, entry, &old))).collect();
+            (events, room.helper.is_some() && room.tabs.iter().any(|t| room.number(t.view) >= UNKNOWN_TAB))
         };
-        let listeners: Vec<Entry> = self.lock().iter().filter(|e| e.loaded && !e.listens.is_empty()).cloned().collect();
-        let unnumbered = new.iter().any(|t| self.number(t.view) >= UNKNOWN_TAB);
-        if unnumbered && !self.lock().is_empty() {
-            self.number_tabs();
+        if unnumbered {
+            self.number_tabs(space);
         }
-        for entry in listeners {
-            for (event, args) in self.events(&entry, &old, &new) {
-                self.send(&entry.record.id, event, args);
+        for (id, events) in events {
+            for (event, args) in events {
+                self.send(space, &id, event, args);
             }
         }
     }
 
-    fn events(&self, entry: &Entry, old: &[TabInfo], new: &[TabInfo]) -> Vec<(&'static str, Value)> {
-        let mut out = Vec::new();
-        for (index, tab) in new.iter().enumerate() {
-            let id = self.number(tab.view);
-            let before = old.iter().find(|t| t.view == tab.view);
-            let described = self.describe_tab(entry, tab, index);
-            if before.is_none() {
-                out.push(("created", json!([described])));
-            }
-            if tab.active && !before.is_some_and(|b| b.active) {
-                out.push(("activated", json!([{ "tabId": id, "windowId": 1 }])));
-            }
-            if let Some(before) = before {
-                let mut change = serde_json::Map::new();
-                if before.loading != tab.loading {
-                    change.insert("status".into(), described["status"].clone());
-                }
-                for (key, changed) in [("url", before.url != tab.url), ("title", before.title != tab.title)] {
-                    if changed && let Some(value) = described.get(key) {
-                        change.insert(key.into(), value.clone());
-                    }
-                }
-                if before.audible != tab.audible {
-                    change.insert("audible".into(), tab.audible.into());
-                }
-                if before.pinned != tab.pinned {
-                    change.insert("pinned".into(), tab.pinned.into());
-                }
-                if !change.is_empty() {
-                    out.push(("updated", json!([id, change, described])));
-                }
-            }
-        }
-        for tab in old.iter().filter(|t| !new.iter().any(|n| n.view == t.view)) {
-            out.push(("removed", json!([self.number(tab.view), { "windowId": 1, "isWindowClosing": false }])));
-        }
-        out.retain(|(event, _)| entry.listens.contains(*event));
-        out
-    }
-
-    fn send(&'static self, id: &str, event: &'static str, args: Value) {
+    fn send(&'static self, space: SpaceId, id: &str, event: &'static str, args: Value) {
         let call = format!("send({}, {}, {args})", json!(id), json!(event));
         services::get().runtime.spawn(async move {
-            if let Err(err) = self.ask_helper(call).await {
+            if let Err(err) = self.ask_helper(space, call).await {
                 eprintln!("caliburn: an extension was not told about a tab: {err:#}");
             }
         });
     }
 
     /// The toolbar button of an extension without a pop-up was clicked.
-    pub fn click(&'static self, id: &str) {
-        let Some(entry) = self.get(id) else { return };
-        let tab = self.tabs_for(&entry).into_iter().find(|t| t["active"] == true);
-        self.send(id, "clicked", json!([tab]));
+    pub fn click(&'static self, space: SpaceId, id: &str) {
+        let Some(entry) = self.get(space, id) else { return };
+        let tab = self.tabs_for(space, &entry).into_iter().find(|t| t["active"] == true);
+        self.send(space, id, "clicked", json!([tab]));
     }
 
-    /// Learn Chromium's number for each open page.
-    fn number_tabs(&'static self) {
+    /// Learn Chromium's number for each open page of a space.
+    fn number_tabs(&'static self, space: SpaceId) {
         services::get().runtime.spawn(async move {
             // Let pages that are just opening register first.
             tokio::time::sleep(Duration::from_millis(400)).await;
-            let Ok(Value::Object(targets)) = self.ask_helper("tabs()".into()).await else { return };
+            let Ok(Value::Object(targets)) = self.ask_helper(space, "tabs()".into()).await else { return };
             let views = crate::app::tab_views().await;
             let mut numbers = Vec::new();
-            for view in views {
+            for view in views.into_iter().filter(|v| v.space == space) {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 cdp::call(&view, None, "Target.getTargetInfo", json!({}), move |reply| drop(tx.send(reply)));
                 let Ok(Ok(Ok(reply))) = tokio::time::timeout(Duration::from_secs(5), rx).await else { continue };
@@ -688,36 +759,101 @@ impl Manager {
                     numbers.push((view.id, number));
                 }
             }
-            *self.numbers.write().unwrap_or_else(|e| e.into_inner()) = numbers;
+            if let Some(room) = self.rooms().get_mut(&space) {
+                room.numbers = numbers;
+            }
         });
     }
 
-    pub(super) fn listen(&self, id: &str, event: &str) {
-        if let Some(entry) = self.lock().iter_mut().find(|e| e.record.id == id)
-            && ["clicked", "activated", "updated", "created", "removed"].contains(&event)
+    pub(super) fn listen(&self, space: SpaceId, id: &str, event: &str) {
+        if ["clicked", "activated", "updated", "created", "removed"].contains(&event)
+            && let Some(room) = self.rooms().get_mut(&space)
         {
-            entry.listens.insert(event.to_string());
+            room.here.entry(id.to_string()).or_default().listens.insert(event.to_string());
         }
     }
 
     /// `action.setBadgeText` / `setPopup`.
-    pub(super) fn set_action(&self, id: &str, name: &str, details: &Value) {
+    pub(super) fn set_action(&self, space: SpaceId, id: &str, name: &str, details: &Value) {
         match name {
             "setBadgeText" => {
                 let text: String = details["text"].as_str().unwrap_or_default().chars().take(4).collect();
-                self.change(id, |e| e.badge = text);
+                self.change_here(space, id, |e| e.badge = text);
             }
             "setPopup" => {
                 let own = format!("chrome-extension://{id}/");
                 let page = details["popup"].as_str().unwrap_or_default();
                 let page = page.strip_prefix(&own).unwrap_or(page).to_string();
                 if !page.contains("://") {
-                    self.change(id, |e| e.popup = Some(page));
+                    self.change_here(space, id, |e| e.popup = Some(page));
                 }
             }
             _ => {}
         }
     }
+}
+
+fn describe_tab(room: &Room, entry: &Entry, tab: &TabInfo, index: usize) -> Value {
+    let has = |p: &str| entry.info.permissions.iter().any(|x| x == p);
+    let visible = has("tabs")
+        || (tab.active && has("activeTab"))
+        || entry.info.hosts.iter().any(|h| {
+            h == "<all_urls>"
+                || super::userscripts::matcher::pattern_regex(h)
+                    .and_then(|r| regex::Regex::new(&r).ok())
+                    .is_some_and(|r| r.is_match(&tab.url))
+        });
+    let mut out = json!({
+        "id": room.number(tab.view), "index": index, "windowId": 1, "active": tab.active, "highlighted": tab.active,
+        "selected": tab.active, "pinned": tab.pinned, "audible": tab.audible, "discarded": tab.sleeping,
+        "autoDiscardable": true, "incognito": false, "groupId": -1, "mutedInfo": { "muted": tab.muted },
+        "status": if tab.loading { "loading" } else { "complete" },
+    });
+    if visible {
+        out["url"] = tab.url.as_str().into();
+        out["title"] = tab.title.as_str().into();
+    }
+    out
+}
+
+fn events(room: &Room, entry: &Entry, old: &[TabInfo]) -> Vec<(&'static str, Value)> {
+    let (new, mut out) = (&room.tabs, Vec::new());
+    for (index, tab) in new.iter().enumerate() {
+        let id = room.number(tab.view);
+        let before = old.iter().find(|t| t.view == tab.view);
+        let described = describe_tab(room, entry, tab, index);
+        if before.is_none() {
+            out.push(("created", json!([described])));
+        }
+        if tab.active && !before.is_some_and(|b| b.active) {
+            out.push(("activated", json!([{ "tabId": id, "windowId": 1 }])));
+        }
+        if let Some(before) = before {
+            let mut change = serde_json::Map::new();
+            if before.loading != tab.loading {
+                change.insert("status".into(), described["status"].clone());
+            }
+            for (key, changed) in [("url", before.url != tab.url), ("title", before.title != tab.title)] {
+                if changed && let Some(value) = described.get(key) {
+                    change.insert(key.into(), value.clone());
+                }
+            }
+            if before.audible != tab.audible {
+                change.insert("audible".into(), tab.audible.into());
+            }
+            if before.pinned != tab.pinned {
+                change.insert("pinned".into(), tab.pinned.into());
+            }
+            if !change.is_empty() {
+                out.push(("updated", json!([id, change, described])));
+            }
+        }
+    }
+    for tab in old.iter().filter(|t| !new.iter().any(|n| n.view == t.view)) {
+        out.push(("removed", json!([room.number(tab.view), { "windowId": 1, "isWindowClosing": false }])));
+    }
+    out.retain(|(event, _)| entry.here.listens.contains(*event));
+    out
 }
 
 fn chromium_version() -> String {
@@ -766,11 +902,8 @@ mod tests {
                 source: "store".into(), enabled: true, pinned: true, installed_at: 0,
             },
             info: Info { permissions: own(permissions), hosts: own(hosts), popup: Some("p.html".into()), ..Info::default() },
-            loaded: true,
             error: None,
-            badge: String::new(),
-            popup: None,
-            listens: own(listens).into_iter().collect(),
+            here: Here { loaded: true, listens: own(listens).into_iter().collect(), ..Here::default() },
         }
     }
 
@@ -797,8 +930,8 @@ mod tests {
     #[test]
     fn addresses_are_only_shown_with_permission() {
         let m = Manager::new(PathBuf::new());
-        *m.tabs.write().unwrap() = vec![tab(1, "https://a.test/", true), tab(2, "https://b.test/", false)];
-        let urls = |e: &Entry| m.tabs_for(e).iter().map(|t| t["url"].as_str().map(String::from)).collect::<Vec<_>>();
+        m.rooms().entry(1).or_default().tabs = vec![tab(1, "https://a.test/", true), tab(2, "https://b.test/", false)];
+        let urls = |e: &Entry| m.tabs_for(1, e).iter().map(|t| t["url"].as_str().map(String::from)).collect::<Vec<_>>();
         assert_eq!(urls(&entry(&[], &[], &[])), [None, None]);
         assert_eq!(urls(&entry(&["activeTab"], &[], &[])), [Some("https://a.test/".into()), None]);
         assert_eq!(urls(&entry(&[], &["*://b.test/*"], &[])), [None, Some("https://b.test/".into())]);
@@ -806,23 +939,33 @@ mod tests {
     }
 
     #[test]
-    fn events_reach_only_those_who_listen() {
+    fn an_extension_knows_only_the_tabs_of_its_space() {
         let m = Manager::new(PathBuf::new());
-        *m.numbers.write().unwrap() = vec![(1, 11), (2, 12)];
+        let room = |view, url: &str| Room { tabs: vec![tab(view, url, true)], numbers: vec![(view, i64::from(view) * 10)], ..Room::default() };
+        m.rooms().extend([(1, room(1, "https://a.test/")), (2, room(2, "https://b.test/"))]);
+        let all = entry(&["tabs"], &["<all_urls>"], &[]);
+        assert_eq!(m.tabs_for(2, &all).iter().map(|t| t["url"].clone()).collect::<Vec<_>>(), ["https://b.test/"]);
+        assert_eq!((m.view_of(2, 20), m.view_of(2, 10), m.view_of(1, 20), m.view_of(3, 10)), (Some(2), None, None, None));
+        assert!(m.tabs_for(3, &all).is_empty());
+    }
+
+    #[test]
+    fn events_reach_only_those_who_listen() {
         let old = [tab(1, "https://a.test/", true)];
-        let new = [tab(1, "https://a.test/x", false), tab(2, "https://b.test/", true)];
-        let events = m.events(&entry(&["tabs"], &[], &["activated", "updated"]), &old, &new);
-        assert_eq!(events.iter().map(|(e, _)| *e).collect::<Vec<_>>(), ["updated", "activated"]);
-        assert_eq!(events[0].1[1]["url"], "https://a.test/x");
-        assert_eq!(events[1].1[0]["tabId"], 12);
-        assert!(m.events(&entry(&["tabs"], &[], &[]), &old, &new).is_empty());
+        let new = vec![tab(1, "https://a.test/x", false), tab(2, "https://b.test/", true)];
+        let room = Room { numbers: vec![(1, 11), (2, 12)], tabs: new, ..Room::default() };
+        let told = events(&room, &entry(&["tabs"], &[], &["activated", "updated"]), &old);
+        assert_eq!(told.iter().map(|(e, _)| *e).collect::<Vec<_>>(), ["updated", "activated"]);
+        assert_eq!(told[0].1[1]["url"], "https://a.test/x");
+        assert_eq!(told[1].1[0]["tabId"], 12);
+        assert!(events(&room, &entry(&["tabs"], &[], &[]), &old).is_empty());
     }
 
     #[test]
     fn set_popup_wins_over_the_manifest() {
         let mut e = entry(&[], &[], &[]);
         assert!(e.popup_url().unwrap().ends_with("/p.html"));
-        e.popup = Some(String::new());
+        e.here.popup = Some(String::new());
         assert_eq!(e.popup_url(), None);
     }
 }

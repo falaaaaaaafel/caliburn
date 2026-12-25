@@ -22,6 +22,7 @@ use super::meta::{self, InjectInto, Kind, Meta, RunAt};
 use super::usercss;
 use super::{Injection, world_names};
 use crate::profiles::write_atomic;
+use crate::spaces::SpaceId;
 use crate::storage::db::Database;
 use crate::storage::extensions_db::ExtensionRecord;
 
@@ -460,13 +461,13 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// Everything that should run now, in order.
-    pub fn injections(&self, db: &Database, scripts_on: bool, styles_on: bool) -> Vec<Injection> {
+    /// Everything that should run now in a space, in order.
+    pub fn injections(&self, db: &Database, space: SpaceId, scripts_on: bool, styles_on: bool) -> Vec<Injection> {
         let mut out = Vec::new();
         let mut sheets: Vec<(String, Vec<String>)> = Vec::new();
         for ext in self.items.iter().filter(|e| e.enabled && e.error.is_none()) {
             match ext.kind {
-                Kind::Script if scripts_on => out.push(self.script_injection(db, ext)),
+                Kind::Script if scripts_on => out.push(self.script_injection(db, space, ext)),
                 Kind::Style if styles_on => {
                     let sections = usercss::compile(&ext.source, &ext.meta, &ext.settings.vars);
                     sheets.extend(sections.into_iter().map(|s| (s.css, s.addresses)));
@@ -480,9 +481,9 @@ impl ExtensionStore {
         out
     }
 
-    fn script_injection(&self, db: &Database, ext: &Extension) -> Injection {
+    fn script_injection(&self, db: &Database, space: SpaceId, ext: &Extension) -> Injection {
         let isolated = ext.isolated();
-        let values = if isolated { load_values(db, ext.id) } else { Map::new() };
+        let values = if isolated { load_values(db, ext.id, space) } else { Map::new() };
         let (world, handler) = world_names(ext.id);
         let source = gm::build_script(&ScriptBuild {
             meta: &ext.meta,
@@ -500,8 +501,8 @@ impl ExtensionStore {
     }
 }
 
-pub fn load_values(db: &Database, id: i64) -> Map<String, Value> {
-    db.extension_values(id)
+fn load_values(db: &Database, id: i64, space: SpaceId) -> Map<String, Value> {
+    db.extension_values(id, space)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(k, v)| serde_json::from_str(&v).ok().map(|v| (k, v)))
@@ -755,6 +756,7 @@ pub async fn fetch_assets(client: reqwest::Client, requires: Vec<String>, resour
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spaces::FIRST;
 
     #[test]
     fn versions_compare_leniently() {
@@ -796,11 +798,12 @@ mod tests {
         assert_eq!(ext.requires_src, vec!["function lib(){}".to_string()]);
 
         // Stored values are embedded into the isolated-world script.
-        db.apply_extension_storage(id, &[("count".into(), "41".into())], &[]).unwrap();
-        let running = store.injections(&db, true, true);
+        db.apply_extension_storage(id, FIRST, &[("count".into(), "41".into())], &[]).unwrap();
+        assert!(!store.injections(&db, FIRST + 1, true, true)[0].source.contains("41"), "another space has values of its own");
+        let running = store.injections(&db, FIRST, true, true);
         assert!(running[0].source.contains(r#""count":41"#) && running[0].source.contains("function lib(){}"));
         assert_eq!(running[0].channel, Some((format!("caliburn-us-{id}"), format!("caliburnus{id}"))));
-        assert!(store.injections(&db, false, true).is_empty(), "the master switch turns scripts off");
+        assert!(store.injections(&db, FIRST, false, true).is_empty(), "the master switch turns scripts off");
 
         // An update that adds a permission is flagged; installing it without `replace` fails.
         let v2 = SCRIPT.replace("// @version 1", "// @version 2\n// @grant GM_openInTab");
@@ -818,12 +821,12 @@ mod tests {
         let reloaded = ExtensionStore::load(&db, dir.path().to_path_buf());
         let ext = reloaded.get(id).unwrap();
         assert!(!ext.enabled && ext.settings.user_matches == vec!["b.test"]);
-        assert!(reloaded.injections(&db, true, true).is_empty(), "disabled items do not run");
+        assert!(reloaded.injections(&db, FIRST, true, true).is_empty(), "disabled items do not run");
 
         let path = store.source_path(store.get(id).unwrap());
         store.remove(&db, id).unwrap();
         assert!(!path.exists() && store.items.is_empty());
-        assert!(db.extension_values(id).unwrap().is_empty());
+        assert!(db.extension_values(id, FIRST).unwrap().is_empty());
         assert_eq!(std::fs::read_dir(dir.path().join("requires")).unwrap().count(), 0, "unused downloads are deleted");
     }
 
@@ -835,8 +838,8 @@ mod tests {
         let css = template(Kind::Style, Some("news.test")).replace("/* Your CSS here. */", "body { color: red; }");
         let id = store.commit(&db, None, false, &css, "", &Fetched::default()).unwrap();
         assert_eq!(store.get(id).unwrap().site_summary(), "news.test");
-        assert!(store.injections(&db, true, true)[0].source.contains("body { color: red; }"));
-        assert!(store.injections(&db, true, false).is_empty());
+        assert!(store.injections(&db, FIRST, true, true)[0].source.contains("body { color: red; }"));
+        assert!(store.injections(&db, FIRST, true, false).is_empty());
 
         let js = template(Kind::Script, None);
         let id = store.commit(&db, None, false, &js, "", &Fetched::default()).unwrap();

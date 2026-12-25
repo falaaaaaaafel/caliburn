@@ -14,6 +14,7 @@ mod palette;
 mod profiles;
 mod services;
 mod sites;
+mod spaces;
 mod storage;
 mod system;
 mod vault;
@@ -45,6 +46,9 @@ struct Cli {
     /// Open this address in a window of its own, as an installed app.
     #[arg(long, value_name = "URL", conflicts_with = "url")]
     app: Option<String>,
+    /// The space whose logins that app uses, by its number.
+    #[arg(long, requires = "app")]
+    space: Option<spaces::SpaceId>,
     /// Draw pages without the graphics card for this session.
     #[arg(long)]
     disable_gpu: bool,
@@ -168,32 +172,38 @@ fn run(cli: &Cli) -> Result<()> {
     }
     system::clipboard::start();
     let start = match app_url {
-        Some(url) => app::Start::App(url),
+        Some(url) if cli.space.is_none_or(|space| services.spaces.exists(space)) => app::Start::App(url, cli.space),
+        Some(_) => {
+            // Said in the browser: whoever clicked the icon of an app sees no terminal.
+            slint::Timer::single_shot(std::time::Duration::from_secs(1), || app::notify_error(app::NO_SPACE.into()));
+            app::Start::Browser(urls)
+        }
         None => app::Start::Browser(urls),
     };
     let result = run_window(services, start);
     services.gate.lock();
     system::clipboard::clear_secret(None);
-    if services.config().privacy.clear_on_exit {
-        app::api::clear_cookies();
-        let _ = services::db().clear_history(0);
+    let spaces = services.spaces.all();
+    let forget = services.config().privacy.clear_on_exit;
+    if forget {
+        cef_engine::contexts::sign_out(spaces.iter().map(|s| s.id).collect());
+        let _ = services::db().clear_history(None, 0);
+        let _ = app::forget_icons();
     }
     services.save_counters();
     cef_engine::view::close_all();
-    cef_engine::pages::release();
+    cef_engine::contexts::release();
     cef::shutdown();
-    if services.config().privacy.clear_on_exit {
-        clear_site_data(&chromium.join("Default"));
+    if forget {
+        spaces.iter().for_each(|space| clear_site_data(&chromium.join(spaces::folder(space.id))));
     }
+    spaces::sweep(&chromium, &spaces);
+    cef_engine::contexts::tidy(&chromium, &spaces, &services.extensions.ids());
     result
 }
 
 fn run_window(services: &'static services::Services, start: app::Start) -> Result<()> {
     app::create(services, start)?;
-    services.runtime.spawn_blocking(|| {
-        services::get().extensions.start();
-        app::on_ui_thread(app::App::extensions_started);
-    });
     services.start_maintenance();
     services.runtime.spawn(async {
         if let Err(err) = services::get().media.serve().await {
@@ -216,6 +226,9 @@ fn run_window(services: &'static services::Services, start: app::Start) -> Resul
 
 /// What sites stored, except the storage of extensions. Chromium must not be running.
 fn clear_site_data(profile: &Path) {
+    for file in ["Cookies", "Cookies-journal"] {
+        let _ = std::fs::remove_file(profile.join(file));
+    }
     for folder in ["Local Storage", "Session Storage", "Cache", "Code Cache", "File System", "shared_proto_db"] {
         let _ = std::fs::remove_dir_all(profile.join(folder));
     }

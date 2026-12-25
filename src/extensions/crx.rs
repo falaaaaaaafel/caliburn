@@ -252,21 +252,24 @@ fn allow_bridge(manifest: &mut Value) -> bool {
 }
 
 /// Bring the changes [`adapt`] once made to an installed extension up to date,
-/// so that a newer Caliburn's shim reaches it. True if a file changed.
-pub fn refresh(dir: &Path) -> Result<bool> {
+/// so that a newer Caliburn's shim reaches it.
+pub fn refresh(dir: &Path) -> Result<()> {
     let path = dir.join(SHIM);
-    let Ok(old) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let Ok(old) = std::fs::read_to_string(&path) else { return Ok(()) };
     let new = shim();
-    let stale = old != new;
-    if stale {
+    if old != new {
         std::fs::write(&path, new)?;
     }
     let mut manifest = read_manifest(dir)?;
-    let blocked = allow_bridge(&mut manifest);
-    if blocked {
+    if allow_bridge(&mut manifest) {
         std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
     }
-    Ok(stale || blocked)
+    Ok(())
+}
+
+/// Differs when what [`refresh`] writes does.
+pub fn shim_mark() -> String {
+    Sha256::digest(format!("{BRIDGE_SOURCE}{}", shim()).as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 fn add_to_pages(dir: &Path) -> Result<()> {
@@ -564,11 +567,10 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = r#"{"content_security_policy":{"extension_pages":"connect-src caliburn: *"}}"#;
         std::fs::write(dir.path().join("manifest.json"), manifest).unwrap();
-        assert!(!refresh(dir.path()).unwrap());
+        refresh(dir.path()).unwrap();
         assert!(!dir.path().join(SHIM).exists(), "a folder Caliburn did not adapt is left alone");
         std::fs::write(dir.path().join(SHIM), "old").unwrap();
-        assert!(refresh(dir.path()).unwrap());
-        assert!(!refresh(dir.path()).unwrap(), "nothing left to change");
+        refresh(dir.path()).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join(SHIM)).unwrap(), shim());
         let csp = read_manifest(dir.path()).unwrap()["content_security_policy"]["extension_pages"].clone();
         assert_eq!(csp, "connect-src caliburn-bridge: caliburn: *");

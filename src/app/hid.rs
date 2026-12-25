@@ -138,7 +138,7 @@ impl App {
     pub(super) fn hid_grant_rows(&self, url: &str) -> Vec<MenuRow> {
         let Some(origin) = crate::system::tab_icons::origin_of(url) else { return Vec::new() };
         let icon = self.icons_global().get_usb();
-        db().hid_grants(&origin)
+        db().hid_grants(self.space(), &origin)
             .unwrap_or_default()
             .into_iter()
             .map(|g| MenuRow {
@@ -156,7 +156,7 @@ impl App {
         let url = self.strip.borrow().active_tab().map(|t| t.url.clone()).unwrap_or_default();
         let ids = id.split_once(':').and_then(|(v, p)| Some((v.parse().ok()?, p.parse().ok()?)));
         let (Some(origin), Some((vendor, product))) = (crate::system::tab_icons::origin_of(&url), ids) else { return };
-        if let Err(err) = services::db().revoke_hid(&origin, vendor, product) {
+        if let Err(err) = services::db().revoke_hid(self.space(), &origin, vendor, product) {
             return self.error(&format!("The permission was not removed: {err:#}"));
         }
         if let Some(view) = self.active_view() {

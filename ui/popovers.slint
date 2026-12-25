@@ -4,6 +4,7 @@ import { Shell, Popover, MenuRow, PermissionRow, DownloadRow, DetailRow } from "
 import { SiteIcon } from "tabs.slint";
 import { Avatar } from "avatar.slint";
 import { NowPlaying } from "media.slint";
+import { Spaces, SiteSpace } from "spaces.slint";
 import { WebSurface } from "page.slint";
 import { Glass, GlassShape, Plate } from "glass.slint";
 
@@ -256,6 +257,7 @@ component SitePanel inherits Sheet {
                 }
                 Switch { y: 4px; checked: Shell.strict; toggled => { Shell.command("toggle-strict"); } }
             }
+            if Shell.web && Spaces.several && Spaces.site != "": SiteSpace { }
             if Shell.popup-blocked: TonalButton { text: "Show the blocked pop-up"; clicked => { Shell.command("show-popup"); } }
             Divider { }
             VerticalLayout { for row in Shell.permissions: Permission { entry: row; } }
@@ -547,6 +549,9 @@ export component Popovers inherits Rectangle {
 
     // In the browser's own window these grow out of the island instead.
     private property <bool> busy: Shell.popover == Popover.downloads || Shell.popover == Popover.media;
+    // The island shows these itself, and closes them.
+    private property <bool> in-island: Shell.popover == Popover.recording || Shell.popover == Popover.moved
+        || Shell.popover == Popover.spaces;
     private property <bool> rising: (root.busy && Shell.app-mode) || Shell.popover == Popover.menu || Shell.popover == Popover.site
         || Shell.popover == Popover.profiles || Shell.popover == Popover.extensions || Shell.popover == Popover.capture
         || Shell.popover == Popover.print || Shell.popover == Popover.extension || (Shell.popover == Popover.suggestions && Shell.suggestions.length > 0);
@@ -565,7 +570,7 @@ export component Popovers inherits Rectangle {
 
     // A press anywhere else closes the popover. The login list stays out of the way of typing.
     if Shell.popover != Popover.none && Shell.popover != Popover.suggestions && Shell.popover != Popover.logins
-        && Shell.popover != Popover.recording && (!root.busy || Shell.app-mode): TouchArea {
+        && !root.in-island && (!root.busy || Shell.app-mode): TouchArea {
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { Shell.command("close-popover"); } }
     }
     Plate { shape: root.sheet; background: Theme.surface-container; }

@@ -1,18 +1,20 @@
 //! `caliburn-bridge://bridge/…`: what `shim.js` inside an extension asks for.
 //!
 //! `origin` is the requesting origin as Chromium reports it to CEF, so a caller
-//! cannot choose it; only installed and enabled extensions are answered.
+//! cannot choose it; only installed and enabled extensions are answered. `space`
+//! is the one it runs in, and all it gets to know about.
 
 use serde_json::{Value, json};
 
 use crate::cef_engine::ViewId;
 use crate::cef_engine::pages::Response;
 use crate::services;
+use crate::spaces::SpaceId;
 
-pub fn answer(origin: &str, call: &str, body: &[u8]) -> Response {
+pub fn answer(space: SpaceId, origin: &str, call: &str, body: &[u8]) -> Response {
     let Some(id) = origin.strip_prefix("chrome-extension://") else { return Response::error(403, "not allowed") };
     let body = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let mut response = Response::json(&match handle(id, call, &body) {
+    let mut response = Response::json(&match handle(space, id, call, &body) {
         Ok(result) => json!({ "result": result }),
         Err(err) => json!({ "error": err }),
     });
@@ -20,15 +22,15 @@ pub fn answer(origin: &str, call: &str, body: &[u8]) -> Response {
     response
 }
 
-fn handle(id: &str, call: &str, body: &Value) -> Result<Value, String> {
+fn handle(space: SpaceId, id: &str, call: &str, body: &Value) -> Result<Value, String> {
     let manager = &services::get().extensions;
-    let entry = manager.get(id).filter(|e| e.record.enabled).ok_or("unknown extension")?;
+    let entry = manager.get(space, id).filter(|e| e.record.enabled).ok_or("unknown extension")?;
     let tab = |value: &Value| -> Result<ViewId, String> {
         let number = value.as_i64().ok_or("no tab given")?;
-        manager.view_of(number).ok_or_else(|| format!("No tab with id: {number}."))
+        manager.view_of(space, number).ok_or_else(|| format!("No tab with id: {number}."))
     };
     match call {
-        "tabs" => Ok(manager.tabs_for(&entry).into()),
+        "tabs" => Ok(manager.tabs_for(space, &entry).into()),
         "create" => {
             let url = match body["url"].as_str() {
                 Some(url) => address(id, url)?,
@@ -36,7 +38,7 @@ fn handle(id: &str, call: &str, body: &Value) -> Result<Value, String> {
             };
             let active = body["active"].as_bool().unwrap_or(true);
             let shown = url.clone();
-            crate::app::on_ui_thread(move |app| app.open_tab(&url, active));
+            crate::app::on_ui_thread(move |app| app.extension_opens(space, &url, active));
             Ok(json!({ "id": -1, "index": 0, "windowId": 1, "active": active, "pendingUrl": shown, "mutedInfo": { "muted": false } }))
         }
         "update" => {
@@ -46,7 +48,7 @@ fn handle(id: &str, call: &str, body: &Value) -> Result<Value, String> {
             let (active, muted, pinned) = (change["active"].as_bool(), change["muted"].as_bool(), change["pinned"].as_bool());
             crate::app::on_ui_thread(move |app| app.change_tab(view, url, active, muted, pinned));
             let number = &body["id"];
-            Ok(manager.tabs_for(&entry).into_iter().find(|t| t["id"] == *number).unwrap_or(Value::Null))
+            Ok(manager.tabs_for(space, &entry).into_iter().find(|t| t["id"] == *number).unwrap_or(Value::Null))
         }
         "remove" => {
             let views = body["ids"].as_array().into_iter().flatten().map(&tab).collect::<Result<Vec<_>, _>>()?;
@@ -65,20 +67,20 @@ fn handle(id: &str, call: &str, body: &Value) -> Result<Value, String> {
         }
         "options" => {
             let url = entry.info.options.as_ref().map(|p| entry.url(p)).ok_or("there is no options page")?;
-            crate::app::on_ui_thread(move |app| app.open_tab(&url, true));
+            crate::app::on_ui_thread(move |app| app.open_tab_in(space, &url, true));
             Ok(Value::Null)
         }
         "popup" => {
             let id = id.to_string();
-            crate::app::on_ui_thread(move |app| app.extension_button(&id));
+            crate::app::on_ui_thread(move |app| app.extension_popup(space, &id));
             Ok(Value::Null)
         }
         "listen" => {
-            manager.listen(id, body["event"].as_str().unwrap_or_default());
+            manager.listen(space, id, body["event"].as_str().unwrap_or_default());
             Ok(Value::Null)
         }
         "action" => {
-            manager.set_action(id, body["name"].as_str().unwrap_or_default(), &body["details"]);
+            manager.set_action(space, id, body["name"].as_str().unwrap_or_default(), &body["details"]);
             Ok(Value::Null)
         }
         _ => Err("unknown call".into()),
@@ -113,7 +115,7 @@ mod tests {
 
     #[test]
     fn only_extensions_are_answered() {
-        assert_eq!(answer("https://a.test", "tabs", b"").status, 403);
-        assert_eq!(answer("", "tabs", b"").status, 403);
+        assert_eq!(answer(1, "https://a.test", "tabs", b"").status, 403);
+        assert_eq!(answer(1, "", "tabs", b"").status, 403);
     }
 }

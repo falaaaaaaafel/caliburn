@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A page that looks for traces of itself</title>
+<link rel="icon" href="data:,">
+<p>It leaves its name in every kind of storage and tells what was there before.</p>
+<script>
+  const name = new URL(location).searchParams.get("name");
+  const say = (what, body) => fetch("/say", { method: "POST", body: JSON.stringify({ what, name, ...body }) });
+  const open = () => new Promise((done, fail) => {
+    const asked = indexedDB.open("names", 1);
+    asked.onupgradeneeded = () => asked.result.createObjectStore("names");
+    asked.onsuccess = () => done(asked.result);
+    asked.onerror = fail;
+  });
+  const step = request => new Promise((done, fail) => ((request.onsuccess = () => done(request.result)), (request.onerror = fail)));
+
+  const channel = new BroadcastChannel("names");
+  channel.onmessage = event => say("heard", { from: event.data });
+  addEventListener("storage", event => say("heard", { from: event.newValue }));
+
+  setInterval(() => say("alive"), 1000);
+
+  (async () => {
+    const found = { cookie: document.cookie, local: localStorage.name ?? "", session: sessionStorage.name ?? "" };
+    const store = (await open()).transaction("names", "readwrite").objectStore("names");
+    found.database = (await step(store.get("name"))) ?? "";
+    await step(store.put(name, "name"));
+    const cache = await caches.open("names");
+    found.cache = (await (await cache.match("/name"))?.text()) ?? "";
+    await cache.put("/name", new Response(name));
+    found.worker = (await navigator.serviceWorker.getRegistrations()).length;
+    await navigator.serviceWorker.register("worker.js");
+    const shared = new SharedWorker("shared.js");
+    found.shared = await new Promise(done => ((shared.port.onmessage = event => done(event.data)), shared.port.postMessage(name)));
+    document.cookie = `name=${name}; max-age=9999; SameSite=Lax`;
+    localStorage.name = sessionStorage.name = name;
+    channel.postMessage(name);
+    // What the server is told, and whether an answer comes from another space's store.
+    found.sent = await (await fetch("/sent")).text();
+    found.stamp = await (await fetch("/stamp", { cache: "force-cache" })).text();
+    say("found", { found });
+  })().catch(error => say("found", { error: String(error) }));
+</script>

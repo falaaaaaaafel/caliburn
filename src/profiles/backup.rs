@@ -104,10 +104,10 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
     let mut files = Vec::new();
     collect(&dir.join("userscripts"), "userscripts", &mut files)?;
     collect(&dir.join("wallpaper"), "wallpaper", &mut files)?; // the layout before 0.3
-    for ext in ["png", "jpg", "webp"] {
-        let name = format!("wallpaper.{ext}");
-        if dir.join(&name).is_file() {
-            files.push((name.clone(), dir.join(name)));
+    for entry in std::fs::read_dir(dir)?.flatten().filter(|e| e.path().is_file()) {
+        let name = entry.file_name();
+        if is_wallpaper_file(Path::new(&name)) {
+            files.push((name.to_string_lossy().into(), entry.path()));
         }
     }
     if profile.custom_avatar.is_some() && dir.join(super::avatar::FILE).is_file() {
@@ -120,9 +120,10 @@ pub fn export(profile: &Profile, dir: &Path, db: &Database, vault: &Vault, passw
     write_atomic(target, &seal(password, &plain)?)
 }
 
-/// `wallpaper.<png|jpg|webp>` at the top of the profile.
+/// `wallpaper.<png|jpg|webp>` at the top of the profile, or `wallpaper-<number>.…`, that of another space.
 fn is_wallpaper_file(path: &Path) -> bool {
-    path.components().count() == 1 && path.file_stem().is_some_and(|s| s == "wallpaper")
+    let whose = |stem: &str| stem == "wallpaper" || stem.strip_prefix("wallpaper-").is_some_and(|id| id.parse::<crate::spaces::SpaceId>().is_ok());
+    path.components().count() == 1 && path.file_stem().and_then(|s| s.to_str()).is_some_and(whose)
         && path.extension().is_some_and(|e| ["png", "jpg", "webp"].iter().any(|x| e == *x))
 }
 

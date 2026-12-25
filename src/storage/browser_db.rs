@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::db::{Database, now};
+use crate::spaces::SpaceId;
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (
@@ -17,14 +18,6 @@ CREATE TABLE IF NOT EXISTS site_settings (
     key   TEXT NOT NULL,
     value TEXT NOT NULL,
     PRIMARY KEY (host, key)
-);
-CREATE TABLE IF NOT EXISTS hid_permissions (
-    origin     TEXT    NOT NULL,
-    vendor_id  INTEGER NOT NULL,
-    product_id INTEGER NOT NULL,
-    name       TEXT    NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (origin, vendor_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS credentials (
     id         INTEGER PRIMARY KEY,
@@ -45,6 +38,19 @@ CREATE TABLE IF NOT EXISTS chrome_extensions (
     enabled      INTEGER NOT NULL DEFAULT 1,
     pinned       INTEGER NOT NULL DEFAULT 1,
     installed_at INTEGER NOT NULL
+);
+"#;
+
+/// The devices that sites may use, in each space.
+pub(super) const DEVICES: &str = r#"
+CREATE TABLE IF NOT EXISTS hid_permissions (
+    space      INTEGER NOT NULL DEFAULT 1,
+    origin     TEXT    NOT NULL,
+    vendor_id  INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    name       TEXT    NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (space, origin, vendor_id, product_id)
 );
 "#;
 
@@ -125,27 +131,27 @@ impl Database {
 
     // ---------------- WebHID ----------------
 
-    pub fn grant_hid(&self, origin: &str, vendor_id: u16, product_id: u16, name: &str) -> Result<()> {
+    pub fn grant_hid(&self, space: SpaceId, origin: &str, vendor_id: u16, product_id: u16, name: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO hid_permissions (origin, vendor_id, product_id, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(origin, vendor_id, product_id) DO UPDATE SET name = excluded.name",
-            params![origin, vendor_id, product_id, name, now()],
+            "INSERT INTO hid_permissions (space, origin, vendor_id, product_id, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(space, origin, vendor_id, product_id) DO UPDATE SET name = excluded.name",
+            params![space, origin, vendor_id, product_id, name, now()],
         )?;
         Ok(())
     }
 
-    pub fn hid_grants(&self, origin: &str) -> Result<Vec<HidGrant>> {
+    pub fn hid_grants(&self, space: SpaceId, origin: &str) -> Result<Vec<HidGrant>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT vendor_id, product_id, name FROM hid_permissions WHERE origin = ?1 ORDER BY name, vendor_id, product_id",
+            "SELECT vendor_id, product_id, name FROM hid_permissions WHERE space = ?1 AND origin = ?2 ORDER BY name, vendor_id, product_id",
         )?;
-        let rows = stmt.query_map(params![origin], |r| Ok(HidGrant { vendor_id: r.get(0)?, product_id: r.get(1)?, name: r.get(2)? }))?;
+        let rows = stmt.query_map(params![space, origin], |r| Ok(HidGrant { vendor_id: r.get(0)?, product_id: r.get(1)?, name: r.get(2)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn revoke_hid(&self, origin: &str, vendor_id: u16, product_id: u16) -> Result<()> {
+    pub fn revoke_hid(&self, space: SpaceId, origin: &str, vendor_id: u16, product_id: u16) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM hid_permissions WHERE origin = ?1 AND vendor_id = ?2 AND product_id = ?3",
-            params![origin, vendor_id, product_id],
+            "DELETE FROM hid_permissions WHERE space = ?1 AND origin = ?2 AND vendor_id = ?3 AND product_id = ?4",
+            params![space, origin, vendor_id, product_id],
         )?;
         Ok(())
     }
@@ -247,16 +253,16 @@ impl Database {
     // ---------------- Import and backup ----------------
 
     /// Add a page from another browser's history; counts and dates are merged.
-    pub fn import_visit(&self, url: &str, title: &str, visits: i64, last: i64) -> Result<()> {
+    pub fn import_visit(&self, space: SpaceId, url: &str, title: &str, visits: i64, last: i64) -> Result<()> {
         self.conn
             .prepare_cached(
-                "INSERT INTO history (url, title, visit_count, last_visited_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(url) DO UPDATE SET
+                "INSERT INTO history (url, title, visit_count, last_visited_at, space) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(space, url) DO UPDATE SET
                     visit_count = MAX(visit_count, excluded.visit_count),
                     last_visited_at = MAX(last_visited_at, excluded.last_visited_at),
                     title = CASE WHEN history.title = '' THEN excluded.title ELSE history.title END",
             )?
-            .execute(params![url, title, visits.max(1), last])?;
+            .execute(params![url, title, visits.max(1), last, space])?;
         Ok(())
     }
 
@@ -292,6 +298,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spaces::FIRST;
 
     #[test]
     fn settings_and_site_settings() {
@@ -337,16 +344,16 @@ mod tests {
     #[test]
     fn imports_merge_and_roll_back() {
         let db = Database::open_in_memory().unwrap();
-        db.record_visit("https://a.test/", "Mine").unwrap();
-        db.import_visit("https://a.test/", "Theirs", 9, 1).unwrap();
-        let h = &db.list_history("", 10).unwrap()[0];
+        db.record_visit(1, "https://a.test/", "Mine").unwrap();
+        db.import_visit(1, "https://a.test/", "Theirs", 9, 1).unwrap();
+        let h = &db.list_history(1, "", 10).unwrap()[0];
         assert_eq!((h.title.as_str(), h.visit_count), ("Mine", 9));
         let failed: Result<()> = db.transaction(|db| {
-            db.import_visit("https://b.test/", "", 1, 1)?;
+            db.import_visit(1, "https://b.test/", "", 1, 1)?;
             anyhow::bail!("stop")
         });
         assert!(failed.is_err());
-        assert_eq!(db.list_history("", 10).unwrap().len(), 1);
+        assert_eq!(db.list_history(1, "", 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -354,14 +361,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("caliburn.db");
         let db = Database::open(&path).unwrap();
-        db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle").unwrap();
-        db.grant_hid("https://hub.atk.pro", 0x373B, 0x1085, "Dongle 8K").unwrap();
+        db.grant_hid(FIRST, "https://hub.atk.pro", 0x373B, 0x1085, "Dongle").unwrap();
+        db.grant_hid(FIRST, "https://hub.atk.pro", 0x373B, 0x1085, "Dongle 8K").unwrap();
+        assert!(db.hid_grants(FIRST + 1, "https://hub.atk.pro").unwrap().is_empty(), "another space has to ask");
         drop(db);
         let db = Database::open(&path).unwrap();
-        let grants = db.hid_grants("https://hub.atk.pro").unwrap();
+        let grants = db.hid_grants(FIRST, "https://hub.atk.pro").unwrap();
         assert_eq!(grants, [HidGrant { vendor_id: 0x373B, product_id: 0x1085, name: "Dongle 8K".into() }]);
-        assert!(db.hid_grants("https://evil.test").unwrap().is_empty());
-        db.revoke_hid("https://hub.atk.pro", 0x373B, 0x1085).unwrap();
-        assert!(db.hid_grants("https://hub.atk.pro").unwrap().is_empty());
+        assert!(db.hid_grants(FIRST, "https://evil.test").unwrap().is_empty());
+        db.revoke_hid(FIRST, "https://hub.atk.pro", 0x373B, 0x1085).unwrap();
+        assert!(db.hid_grants(FIRST, "https://hub.atk.pro").unwrap().is_empty());
     }
 }

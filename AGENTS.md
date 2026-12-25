@@ -16,7 +16,10 @@ cargo test --test segmented_download <name>   # one download-engine integration 
 cargo test -- --ignored        # the test that needs the network
 dbus-run-session -- cargo test --release --locked   # what CI runs
 tests/attacks/run.py target/debug/caliburn          # hostile pages against a real Caliburn
-tests/memory/run.py target/release/caliburn         # a video and more tabs in 1100 MB
+tests/attacks/run.py target/debug/caliburn --space  # the same inside a second space
+tests/spaces/run.py target/debug/caliburn           # pages and an extension look for things of another space
+tests/spaces/places.py target/debug/caliburn        # pages and an extension try to get at a site that has a space of its own
+tests/memory/run.py target/release/caliburn         # a video and more tabs in 1100 MB; also with --spaces
 ```
 
 - **Do not run `cargo fmt`.** The code is deliberately written wider than rustfmt's defaults and there is no rustfmt config; it would rewrite most of the tree.
@@ -37,6 +40,7 @@ These are decisions, not defaults. Do not weaken one to save memory, to make a s
 - The DevTools pipe exists only if an extension is installed (`Launch::extensions`).
 - A site the user does not know runs without the just-in-time compiler (`Sites::trusts`). Only the user can make a site known: with a bookmark, a login or the switch in the site panel. Hosts where anybody can publish do not go into `well_known.rs`.
 - The sign that a page records (`App::sync_recordings`) depends on nothing but Chromium's report. It is there in full screen, in an app's window, over the cards and with another tab in front; no setting, page or mode of the island takes it away. What is unclear is shown, not left out (`Recording::seen`).
+- Nothing goes from one space to another except what `### Spaces` below calls shared. Everything that is kept or asked for on behalf of a page names its space. A page, a script or an extension never opens anything in another space by itself, also not by a redirect after something the user asked for (`View.asked`). What the user opens from a page over there arrives as from a foreign site (`Start.outside`).
 - What a script or a page says about itself (its address, its origin) is not evidence. Use what Chromium reports (`cdp::Frames`).
 
 ## Release
@@ -71,6 +75,19 @@ CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in
 - In `app/`, `RefCell`s follow: borrow, copy out, release, then call into the UI or elsewhere.
 - Change settings through `set_config` / `update_config`, which persist and apply them live. A new setting needs a serde default and, if bounded, a clamp in `Config::normalized`.
 - Storage is SQLite (`<profile>/caliburn.db`); raise `SCHEMA_VERSION` in `storage/db.rs` when the schema changes.
+
+### Spaces
+
+- A space is a Chromium profile with a folder of its own: `chromium/Default` for the first, `chromium/Space-<n>` for the others. Numbers are never used again. `src/spaces.rs` has the list, `cef_engine/contexts.rs` the storage of each. A space opens when it is first needed and stays open until Caliburn is closed.
+- Before its first page a space learns all rules (`Sites::teach`) and gets its extensions. To change something for all, use `contexts::every`: those that are not open learn it when they open. `tests/attacks/run.py --space` runs every attack in a second space.
+- Own: cookies and site data, tabs, history and what is suggested from it, home screen, the choice to have extensions, what userscripts store, what a site may do after asking (location, notifications, devices). Shared: bookmarks, passwords, settings and what is set in the site panel, downloads, site icons. In the settings table the first space has the plain key, the others `key@<n>`; a table that holds something for each space has a column `space`, and `delete_space` names it.
+- Seen from every space on purpose: what plays (the media widget and the island control sound from anywhere) and what records.
+- Chromium alone knows how the user answered a site that asked for its location or for notifications. `contexts::tidy` must leave that alone. What is taken back in the site panel is taken out of closed spaces at once (`contexts::ask_again`).
+- `App::space` is the space in front, `Strip` holds the tabs of all of them (`all()`), `View.space` says where a page belongs. The camera's sign looks at all.
+- The commands for extensions name no space. `contexts::in_space` tells Chromium which one is meant, one at a time, and checks it.
+- `app/spaces.rs` is the list in the island, the form and the way between the cards (`ui/spaces.slint`). `app/assigned.rs` sends a site to its space: from `leave_for`, `open_tab` and `open_from_page` (the menu of a page) if the user asks for it, from `View::leads_elsewhere` if a page does. What nobody clicked for becomes an `Offer` at its tab: shown when that tab is in front and nothing else is open, once for each site until the user leads the tab elsewhere, and never in the window of an app. A new way to open an address has to go through one of these. A POST is never sent on; it arrives here, without the login. "Here instead" holds until Caliburn is closed (`Sites::stay`).
+- A deleted space loses its logins at once and its folder when Caliburn closes, or at the next start (`spaces::sweep`).
+- CEF crashes if it clears something and gets no callback (`contexts::Cleared`).
 
 ### Memory
 
@@ -123,7 +140,7 @@ The address bar at the bottom (`ui/bar.slint`), the sheets that grow out of it (
 - A web app's window has no home screen; going home closes it. So there is only one `Desk` in a profile that saves.
 - `Tab.cover` says what is seen while the first page is on its way: the home screen (`Home`) or the icon that grew (`Icon`). `page_began`, `load_ended` and `came_home` in `app/tabs.rs` take it from there. Chromium reports no address for its own error pages; `View.failed` does that.
 - `Home` in `ui/homestate.slint` is the whole Rust ↔ Slint interface. `ui/home.slint` has the grid, `ui/widgets.slint` a face for each widget, `ui/homesheets.slint` the two sheets.
-- `app/home/store.rs` is what is kept (one JSON setting, saved 600 ms after the last change and when Caliburn closes), `grid.rs` puts it into cells and pages, `widgets.rs` finds out what the widgets tell. A widget that is not on a page in sight costs nothing: `App::look_at_widgets` knows which kinds are, fills those that come, and stops the timer without any.
+- `app/home/store.rs` is what is kept (one JSON setting for each space, saved 600 ms after the last change and when Caliburn closes), `grid.rs` puts it into cells and pages, `widgets.rs` finds out what the widgets tell. A widget that is not on a page in sight costs nothing: `App::look_at_widgets` knows which kinds are, fills those that come, and stops the timer without any.
 - What is stored is never lost without a word: what cannot be read stays under a second key, and after an error of the database nothing is saved.
 - A new widget is a `Kind` in `store.rs`, a face in `widgets.slint` and a line in the table of `App::fill`; `Kind::WIDGETS` puts it into the gallery, and the compiler asks for the rest.
 - Things only glide after a change (`Home.gliding`), never while the window is resized.

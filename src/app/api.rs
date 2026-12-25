@@ -6,14 +6,13 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use cef::ImplCookieManager;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
 use super::{App, apps, bookmarks::bookmarks_changed, on_every_window, on_ui_thread, open_app_window, passwords, scripts};
 use crate::adblock::LISTS;
-use crate::cef_engine::{certs, insecure, nss, pages::Response, widevine};
+use crate::cef_engine::{certs, contexts, insecure, nss, pages::Response, widevine};
 use crate::config::{self, SEARCH_ENGINES};
 use crate::extensions::catalog::CATALOG;
 use crate::extensions::userscripts::meta::Kind;
@@ -21,6 +20,7 @@ use crate::extensions::userscripts::store;
 use crate::importer::{self, Wanted};
 use crate::profiles::{self, backup};
 use crate::services::{self, db};
+use crate::spaces::SpaceId;
 use crate::storage::db::{format_relative, now};
 use crate::system::{desktop, updater};
 use crate::vault::Locked;
@@ -55,12 +55,13 @@ fn may_call(page: &str, call: &str, body: &Value) -> bool {
     calls.contains(&call) || own_settings
 }
 
-pub fn answer(page: &str, call: &str, body: &[u8]) -> Response {
+/// `space` is the one the page is in.
+pub fn answer(space: SpaceId, page: &str, call: &str, body: &[u8]) -> Response {
     let body = Body::parse(body);
     if !may_call(page, call, &body.0) {
         return Response::error(403, "This page may not do that.");
     }
-    match handle(call, &body.0) {
+    match handle(space, call, &body.0) {
         Ok(value) => Response::json(&value),
         Err(err) if err.is::<Locked>() => Response::error(423, "Your passwords are locked."),
         Err(err) if let Some(refused) = err.downcast_ref::<Refused>().copied() => {
@@ -116,7 +117,7 @@ pub(super) fn wait<T>(work: impl Future<Output = T>) -> T {
     services::get().runtime.block_on(work)
 }
 
-fn handle(call: &str, body: &Value) -> Result<Value> {
+fn handle(space: SpaceId, call: &str, body: &Value) -> Result<Value> {
     let services = services::get();
     let done = Ok(json!({}));
     match call {
@@ -150,6 +151,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             done
         }
         "settings" => settings(),
+        "settings/spaces" => Ok(json!({ "here": services.spaces.get(space).map(|s| s.name), "several": services.spaces.all().len() > 1 })),
         "settings/change" => {
             let new = services.config().patched(body).context("These settings are not valid.")?;
             services.set_config(new)?;
@@ -173,7 +175,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             Ok(json!({ "changed": changed }))
         }
         "settings/check-updates" => Ok(json!({ "version": wait(updater::check())?, "page": updater::RELEASES_PAGE })),
-        "settings/clear" => clear(body),
+        "settings/clear" => clear(space, body),
         // ---------------- Certificate authorities ----------------
         "certificates" => {
             let nss = nss::Nss::user()?;
@@ -203,7 +205,11 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         }
         "sites" => {
             let rows = db().site_settings()?;
-            Ok(rows.into_iter().map(|(host, key, value)| json!({ "host": host, "key": key, "value": value })).collect())
+            let named = |key: &str, value: String| match value.parse().ok().and_then(|id| services.spaces.get(id)) {
+                Some(space) if key == crate::sites::SPACE => space.name,
+                _ => value,
+            };
+            Ok(rows.into_iter().map(|(host, key, value)| json!({ "host": host, "value": named(&key, value), "key": key })).collect())
         }
         "sites/set" => {
             services.sites.set(text(body, "host"), text(body, "key"), body["value"].as_str());
@@ -217,11 +223,11 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
             let wanted: Wanted = field(body, "wanted")?;
             let source = importer::detect().into_iter().find(|s| s.id == text(body, "id")).context("The browser was not found.")?;
             let harvest = importer::harvest(&source, wanted);
-            let mut report = importer::store(harvest, &db(), &services.vault)?;
+            let mut report = importer::store(harvest, space, &db(), &services.vault)?;
             let tabs = std::mem::take(&mut report.tabs);
             let count = tabs.len();
             on_ui_thread(move |app| {
-                app.add_imported_tabs(tabs);
+                app.add_imported_tabs(space, tabs);
             });
             bookmarks_changed();
             let mut value = serde_json::to_value(&report)?;
@@ -311,11 +317,11 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
         "apps/open" => {
             let app = find_app(body)?;
             if app.profile == services.profile_id {
-                on_ui_thread(move |_| open_app_window(&app.url));
+                on_ui_thread(move |_| open_app_window(&app.url, app.space));
             } else {
                 let exe = updater::current_exe_path().context("cannot find the Caliburn executable")?;
                 std::process::Command::new(exe)
-                    .args([format!("--app={}", app.url), format!("--profile={}", app.profile)])
+                    .args([format!("--app={}", app.url), format!("--profile={}", app.profile), format!("--space={}", app.space)])
                     .stdin(std::process::Stdio::null())
                     .spawn()
                     .context("the app cannot be started")?;
@@ -338,7 +344,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
 
         // ---------------- History and bookmarks ----------------
         "history" => {
-            let rows = db().list_history(text(body, "query"), body["limit"].as_u64().unwrap_or(200).min(5000) as usize)?;
+            let rows = db().list_history(space, text(body, "query"), body["limit"].as_u64().unwrap_or(200).min(5000) as usize)?;
             Ok(rows
                 .into_iter()
                 .map(|h| {
@@ -348,7 +354,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 .collect())
         }
         "history/delete" => {
-            db().delete_history(id(body)?)?;
+            db().delete_history(space, id(body)?)?;
             done
         }
         "bookmarks" => {
@@ -397,8 +403,8 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 "folder" => wait(desktop::show_in_folder(&path()?)),
                 "retry" => {
                     if !services.downloads.retry(id) {
-                        let url = services.downloads.url(id).context("The download is not in the list.")?;
-                        on_ui_thread(move |app| app.download(&url));
+                        services.downloads.url(id).context("The download is not in the list.")?;
+                        on_ui_thread(move |app| app.download_again(id));
                     }
                 }
                 "verify" => services.downloads.verify(id, text(body, "expected")),
@@ -416,7 +422,7 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
 
         // ---------------- Extensions and scripts ----------------
         "extensions" => Ok(json!({
-            "installed": services.extensions.rows().into_iter().map(|r| json!({
+            "installed": services.extensions.rows(space).into_iter().map(|r| json!({
                 "id": r.id, "name": r.name, "version": r.version, "description": r.description, "enabled": r.enabled,
                 "pinned": r.pinned, "unpacked": r.unpacked, "options": r.options, "icon": r.icon,
                 "permissions": r.permissions, "error": r.error,
@@ -437,10 +443,10 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                     on_ui_thread(App::extensions_changed);
                 }
                 "options" => {
-                    let entry = manager.get(id).context("The extension is not installed.")?;
+                    let entry = manager.get(space, id).context("The extension is not installed.")?;
                     let page = entry.info.options.as_ref().context("This extension has no options.")?;
                     let url = entry.url(page);
-                    on_ui_thread(move |app| app.open_tab(&url, true));
+                    on_ui_thread(move |app| app.open_tab_in(space, &url, true));
                 }
                 "update" => wait(manager.update_all()),
                 "load-unpacked" => {
@@ -454,19 +460,19 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
                 }
                 other => bail!("unknown action {other:?}"),
             }
-            handle("extensions", &Value::Null)
+            handle(space, "extensions", &Value::Null)
         }
         "scripts/act" => {
             script_action(body)?;
-            handle("extensions", &Value::Null)
+            handle(space, "extensions", &Value::Null)
         }
         "scripts/source" => {
             let store = services.userscripts.store();
             match body["id"].as_i64() {
                 Some(id) => {
                     let item = store.get(id).context("The item no longer exists.")?;
-                    let values = store::load_values(&db(), id);
-                    Ok(json!({ "source": item.source, "settings": item.settings, "vars": item.meta.vars, "values": values.len() }))
+                    let values = db().count_extension_values(id)?;
+                    Ok(json!({ "source": item.source, "settings": item.settings, "vars": item.meta.vars, "values": values }))
                 }
                 None => Ok(json!({ "source": store::template(Kind::parse(text(body, "kind")), None) })),
             }
@@ -550,36 +556,26 @@ fn profile_list() -> Result<Value> {
     Ok(json!({ "profiles": list, "avatars": profiles::AVATARS, "colors": profiles::COLORS }))
 }
 
-fn clear(body: &Value) -> Result<Value> {
+/// What Caliburn and the sites have stored: in the space `here`, or in all of them.
+fn clear(here: SpaceId, body: &Value) -> Result<Value> {
+    let only_here = body["here"] == true;
+    let spaces = || if only_here { vec![here] } else { services::get().spaces.all().iter().map(|s| s.id).collect() };
     let hours = body["hours"].as_i64().unwrap_or(0);
     let since = if hours > 0 { now() - hours * 3600 } else { 0 };
     if body["history"] == true {
-        db().clear_history(since)?;
+        db().clear_history(only_here.then_some(here), since)?;
+        crate::app::forget_icons()?;
     }
     if body["downloads"] == true {
         services::get().downloads.forget_since(since)?;
     }
     if body["cookies"] == true {
-        clear_cookies();
+        contexts::sign_out(spaces());
     }
     if body["cache"] == true {
-        on_ui_thread(|app| {
-            if let Some(view) = app.views().first() {
-                crate::cef_engine::cdp::call(view, None, "Network.clearBrowserCache", json!({}), |_| {});
-            }
-        });
+        contexts::clear_cache(spaces());
     }
     Ok(json!({}))
-}
-
-/// Sign out everywhere. Chromium deletes cookies regardless of their age.
-pub fn clear_cookies() {
-    crate::cef_engine::on_ui(|| {
-        if let Some(manager) = cef::cookie_manager_get_global_manager(None) {
-            manager.delete_cookies(None, None, None);
-            manager.flush_store(None);
-        }
-    });
 }
 
 fn script_list() -> Vec<Value> {
@@ -625,10 +621,10 @@ fn script_action(body: &Value) -> Result<()> {
 
 impl App {
     /// Tabs of the browser just imported from, asleep until they are looked at.
-    fn add_imported_tabs(&self, urls: Vec<String>) {
+    fn add_imported_tabs(&self, space: SpaceId, urls: Vec<String>) {
         for url in urls {
             let icon = self.icon_of(&url);
-            self.strip.borrow_mut().insert(super::Tab { icon, ..super::Tab::new(&url) });
+            self.strip.borrow_mut().insert_in(space, super::Tab { icon, ..super::Tab::new(&url) });
         }
         self.sync();
     }

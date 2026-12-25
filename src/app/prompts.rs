@@ -102,6 +102,11 @@ impl App {
         prompts.shown.iter().chain(&prompts.waiting).any(|r| r.view == Some(view))
     }
 
+    /// A question is open that no page asked.
+    pub(super) fn window_asks(&self) -> bool {
+        self.prompts.borrow().shown.as_ref().is_some_and(|r| r.view.is_none())
+    }
+
     pub(super) fn next_prompt(&self) {
         let visible: Vec<ViewId> = {
             let strip = self.strip.borrow();
@@ -157,7 +162,10 @@ impl App {
 
     /// The dialog is created anew for each question, so it has to be gone for a moment.
     fn next_prompt_later(&self) {
-        later(Duration::from_millis(30), App::next_prompt);
+        later(Duration::from_millis(30), |app| {
+            app.next_prompt();
+            app.show_waiting();
+        });
     }
 
     pub(super) fn prompt_answered(&self, yes: bool) {

@@ -55,9 +55,9 @@ impl App {
                     .map(|t| Entry { kind: "tab", title: t.label(), url: t.url.clone(), tab: t.id }),
             );
         }
-        let window = self.id;
+        let (window, space) = (self.id, self.space());
         self.services.runtime.spawn_blocking(move || {
-            let found = db().search_omnibox(&query, LIMIT).unwrap_or_default();
+            let found = db().search_omnibox(space, &query, LIMIT).unwrap_or_default();
             for s in found {
                 if entries.len() < LIMIT && !entries.iter().any(|e| e.url == s.url) {
                     let kind = if s.kind == SuggestionKind::Bookmark { "bookmark" } else { "history" };

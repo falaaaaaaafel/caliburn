@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
+use crate::spaces::SpaceId;
 use crate::storage::db::{BOOKMARKS_BAR, Database};
 use crate::vault::{Login, Vault};
 
@@ -144,7 +145,8 @@ pub fn harvest(source: &Source, wanted: Wanted) -> Harvest {
 }
 
 /// Merge a harvest into the open profile.
-pub fn store(mut harvest: Harvest, db: &Database, vault: &Vault) -> Result<Report> {
+/// Bookmarks and logins are for all spaces, the history is for this one.
+pub fn store(mut harvest: Harvest, space: SpaceId, db: &Database, vault: &Vault) -> Result<Report> {
     let web = |url: &str| url.starts_with("http://") || url.starts_with("https://");
     let mut report = Report::default();
     db.transaction(|db| {
@@ -156,7 +158,7 @@ pub fn store(mut harvest: Harvest, db: &Database, vault: &Vault) -> Result<Repor
             }
         }
         for visit in harvest.history.iter().filter(|v| web(&v.url)) {
-            db.import_visit(&visit.url, &visit.title, visit.visits, visit.last)?;
+            db.import_visit(space, &visit.url, &visit.title, visit.visits, visit.last)?;
             report.history += 1;
         }
         Ok(())
@@ -303,7 +305,7 @@ mod tests {
             unreadable: 2,
             notes: vec![],
         };
-        let report = store(harvest, &db, &vault).unwrap();
+        let report = store(harvest, crate::spaces::FIRST, &db, &vault).unwrap();
         assert_eq!((report.bookmarks, report.history, report.passwords, report.tabs.len()), (1, 1, 1, 1));
         assert!(report.notes[0].starts_with("2 saved passwords") && !report.notes[0].contains("primary"), "{:?}", report.notes);
         assert_eq!(db.list_bookmarks("a.test").unwrap()[0].folder, "Mine");

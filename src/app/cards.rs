@@ -218,6 +218,7 @@ impl App {
             if !app.cards.is_open() {
                 app.cards.model.clear();
                 app.cards.pictures.borrow_mut().clear();
+                app.show_waiting();
             }
         });
     }

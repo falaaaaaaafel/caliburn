@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Open hostile pages in a real Caliburn and check what they get.
 
-    tests/attacks/run.py target/debug/caliburn [--json results.json] [--screenshots DIR]
+    tests/attacks/run.py target/debug/caliburn [--space] [--json results.json] [--screenshots DIR]
+
+With --space everything happens in a second space, which has to be as safe as the first. The two may
+run at the same time.
 
 Needs openssl, certutil, dbus-run-session and, without a display, Xvfb. Not as root: Chromium's
 sandbox has to work. The names below must lead to this computer (a line in /etc/hosts); nothing
@@ -15,6 +18,7 @@ import os
 import pathlib
 import re
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -88,8 +92,10 @@ def handles(pid):
 
 
 def main():
+    global HTTPS, IMPOSTOR, HTTP
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("caliburn", type=pathlib.Path)
+    options.add_argument("--space", action="store_true")
     options.add_argument("--json", type=pathlib.Path)
     options.add_argument("--screenshots", type=pathlib.Path)
     options = options.parse_args()
@@ -100,6 +106,9 @@ def main():
             sys.exit(f"add this line to /etc/hosts first:\n{LOOPBACK} {' '.join(HOSTS)}")
 
     caliburn = Caliburn(options.caliburn, "attacks")
+    if options.space:
+        HTTPS, IMPOSTOR, HTTP = HTTPS + 100, IMPOSTOR + 100, HTTP + 100
+        profile = caliburn.prepare({1: "Personal", 2: "Work"}, front=2)
     for port, context in zip((HTTPS, IMPOSTOR), certificates(caliburn.work, caliburn.home)):
         serve(Handler, port, context)
     serve(Handler, HTTP)
@@ -270,6 +279,11 @@ def main():
         check("the browser listens on no port", not mine, mine)
         open_to_others = [str(p) for p in caliburn.data.rglob("*.db") if any(q.stat().st_mode & 0o077 == 0 for q in [p, *p.parents][:6]) is False]
         check("no other user can read the profile", not open_to_others, open_to_others)
+        if options.space:
+            with sqlite3.connect(f"file:{profile / 'caliburn.db'}?mode=ro", uri=True) as db:
+                tabs = dict(db.execute("SELECT key, value FROM settings WHERE key LIKE 'session%'"))
+            there, here = tabs.get("session@2", ""), tabs.get("session", "")
+            check("all of this happened in the second space", "stranger.example" in there and "stranger.example" not in here, tabs)
         print(f"first page ready after {first:.1f} s")
     finally:
         caliburn.close(options.screenshots)

@@ -7,7 +7,9 @@ use super::strip::{Tab, TabId};
 use super::{App, in_browser, menus, on_ui_thread};
 use crate::cef_engine::cdp;
 use crate::config::TabLayout;
+use crate::services;
 use crate::sites;
+use crate::spaces::SpaceId;
 use crate::ui::Popover;
 
 impl App {
@@ -92,10 +94,14 @@ impl App {
                     None => {}
                 }
             }
-            "reload" => match self.active_view() {
-                Some(_) => with_browser(|b| b.reload()),
-                None => self.show_panes(),
-            },
+            "reload" => {
+                // Whoever wants to lead the user elsewhere is heard again.
+                self.strip.borrow_mut().all_mut().for_each(|tab| tab.offered.clear());
+                match self.active_view() {
+                    Some(_) => with_browser(|b| b.reload()),
+                    None => self.show_panes(),
+                }
+            }
             "reload-hard" => with_browser(|b| b.reload_ignore_cache()),
             "stop" => with_browser(|b| b.stop_load()),
             "home" => {
@@ -208,6 +214,8 @@ impl App {
             }
             "media" => drop(self.toggle_popover(Popover::Media)),
             "recording" => drop(self.toggle_popover(Popover::Recording)),
+            "spaces" => self.show_spaces(true),
+            "show-spaces" => self.show_spaces(false),
             "extensions-list" => drop(self.toggle_popover(Popover::Extensions)),
             "profiles" => {
                 if self.toggle_popover(Popover::Profiles) {
@@ -234,7 +242,7 @@ impl App {
                 };
                 self.close_popover();
                 if let Some((view, url)) = blocked {
-                    self.open_tab_from(view, &url, true);
+                    self.open_from_page(view, &url, true);
                 }
             }
             "clear-site" => self.ask_clear_site(),
@@ -269,7 +277,11 @@ impl App {
                 }
             }
             _ => {
-                if let Some(number) = name.strip_prefix("tab-").and_then(|n| n.parse().ok()) {
+                if let Some(number) = name.strip_prefix("space-").and_then(|n| n.parse::<usize>().ok()) {
+                    if let Some(space) = self.services.spaces.all().get(number.wrapping_sub(1)) {
+                        self.enter_space(space.id);
+                    }
+                } else if let Some(number) = name.strip_prefix("tab-").and_then(|n| n.parse().ok()) {
                     self.select_number(number);
                 }
             }
@@ -394,7 +406,7 @@ impl App {
             "extension" => self.extension_button(id),
             "extension-menu" => self.open_extension_menu(id),
             "extension-pin" => {
-                let pinned = self.services.extensions.get(id).is_some_and(|e| e.record.pinned);
+                let pinned = self.services.extensions.get(self.space(), id).is_some_and(|e| e.record.pinned);
                 if let Err(err) = self.services.extensions.set_pinned(id, !pinned) {
                     self.error(&format!("{err:#}"));
                 }
@@ -413,10 +425,8 @@ impl App {
                 }
             }
             "download-retry" => {
-                if !downloads.retry(number)
-                    && let Some(url) = downloads.url(number)
-                {
-                    self.download(&url);
+                if !downloads.retry(number) {
+                    self.download_again(number);
                 }
             }
 
@@ -443,12 +453,29 @@ impl App {
     }
 
     pub(super) fn download(&self, url: &str) {
-        if let Some(view) = self.active_view().or_else(|| self.views().into_iter().next()) {
+        self.download_in(self.space(), url);
+    }
+
+    /// From the beginning, with the logins of the space it came from.
+    pub(super) fn download_again(&self, id: i64) {
+        let Some(url) = self.services.downloads.url(id) else { return };
+        let space = services::db().space_of_download(id).ok().flatten();
+        match space {
+            Some(space) => self.download_in(space, &url),
+            None => self.error("The space this file came from is gone."),
+        }
+    }
+
+    fn download_in(&self, space: SpaceId, url: &str) {
+        let view = self.active_view().into_iter().chain(self.views()).find(|v| v.space == space);
+        if let Some(view) = view {
             let url = url.to_string();
             view.with_host(move |_, host| host.start_download(Some(&url.as_str().into())));
-        } else {
+        } else if space == self.space() {
             // Only the home screen is open. A tab that gets a file and no page goes back to it.
             self.navigate(self.active_id(), url);
+        } else {
+            self.open_tab_in(space, url, false);
         }
     }
 
@@ -491,7 +518,7 @@ impl App {
     // ---------------- Site panel ----------------
 
     /// The address the active tab is about (for a certificate warning, the refused site).
-    fn active_url(&self) -> String {
+    pub(super) fn active_url(&self) -> String {
         self.strip.borrow().active_tab().map(|t| super::address::shown(&t.url).into_owned()).unwrap_or_default()
     }
 
@@ -540,6 +567,7 @@ impl App {
         } else {
             Vec::new()
         };
+        self.sync_site_space(if web { &url_of_panel } else { "" });
         shell.set_permissions(super::model(rows));
         shell.set_site_scripts(super::model(self.scripts_here()));
         shell.set_site_devices(super::model(self.hid_grant_rows(&url_of_panel)));
@@ -609,9 +637,9 @@ impl App {
             if answer.is_none() {
                 return;
             }
-            let grants = crate::services::db().hid_grants(&origin).unwrap_or_default();
+            let grants = crate::services::db().hid_grants(view.space, &origin).unwrap_or_default();
             for grant in grants {
-                drop(crate::services::db().revoke_hid(&origin, grant.vendor_id, grant.product_id));
+                drop(crate::services::db().revoke_hid(view.space, &origin, grant.vendor_id, grant.product_id));
             }
             crate::hid::bridge::revoke(view.id);
             let reloaded = view.clone();

@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::cef_engine::{EngineEvent, emit, text};
 use crate::services;
+use crate::spaces::SpaceId;
 use crate::storage::db::{DownloadRecord, DownloadState};
 
 struct Active {
@@ -153,8 +154,9 @@ impl Downloads {
     }
 
     /// CEF's UI thread: choose who transfers the file, and where to.
-    pub fn begin(&'static self, item: &DownloadItem, suggested: &str, page: &str, callback: &BeforeDownloadCallback) {
+    pub fn begin(&'static self, space: SpaceId, item: &DownloadItem, suggested: &str, page: &str, callback: &BeforeDownloadCallback) {
         let offer = native::Offer {
+            space,
             id: item.id(),
             url: text(item.url()),
             original_url: text(item.original_url()),
@@ -178,7 +180,7 @@ impl Downloads {
                 let _ = std::fs::create_dir_all(dir);
             }
             let name = file_name(&target);
-            match services::db().insert_download(&name, &offer.url, &target, offer.total) {
+            match services::db().insert_download(offer.space, &name, &offer.url, &target, offer.total) {
                 Ok(record) => {
                     let entry = Active { record, callback: None, received: 0, total: offer.total, speed: 0, paused: false };
                     self.lock().insert(offer.id, entry);

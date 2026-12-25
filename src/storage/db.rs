@@ -12,26 +12,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::spaces::SpaceId;
+
 pub const BOOKMARKS_BAR: &str = "Bookmarks Bar";
 
+/// 9: spaces (`spaces_db`); history and downloads know theirs.
 /// 8: bookmark order (`bookmarks.position`).
 /// 7: WebHID grants (`browser_db`).
 /// 6: tab icons (`favicons`, `favicon_db`).
 /// 5: settings, session, site settings, credentials and Chromium extensions (`browser_db`).
 /// 4: New Tab shortcuts (`newtab_pins`, `newtab_hidden`).
 /// 2: userscripts and user styles (`extensions`, `extension_values`).
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
-const SCHEMA: &str = r#"
+/// One row for each page and space.
+pub(super) const HISTORY: &str = r#"
 CREATE TABLE IF NOT EXISTS history (
     id              INTEGER PRIMARY KEY,
-    url             TEXT    NOT NULL UNIQUE,
+    space           INTEGER NOT NULL DEFAULT 1,
+    url             TEXT    NOT NULL,
     title           TEXT    NOT NULL DEFAULT '',
     visit_count     INTEGER NOT NULL DEFAULT 0,
-    last_visited_at INTEGER NOT NULL
+    last_visited_at INTEGER NOT NULL,
+    UNIQUE (space, url)
 );
-CREATE INDEX IF NOT EXISTS history_last_visited ON history(last_visited_at DESC);
+CREATE INDEX IF NOT EXISTS history_last_visited ON history(space, last_visited_at DESC);
+"#;
 
+const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS bookmarks (
     id         INTEGER PRIMARY KEY,
     folder     TEXT    NOT NULL DEFAULT 'Bookmarks Bar',
@@ -179,11 +187,13 @@ impl Database {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("cannot create schema")?;
+        conn.execute_batch(super::spaces_db::SCHEMA).context("cannot create the spaces schema")?;
         conn.execute_batch(super::extensions_db::SCHEMA).context("cannot create the extensions schema")?;
         conn.execute_batch(super::browser_db::SCHEMA).context("cannot create the browser schema")?;
         conn.execute_batch(super::topsites_db::SCHEMA).context("cannot create the New Tab shortcuts schema")?;
         conn.execute_batch(super::favicon_db::SCHEMA).context("cannot create the favicon schema")?;
         add_bookmark_positions(&conn).context("cannot order the bookmarks")?;
+        super::spaces_db::add_spaces(&conn).context("cannot give the history to a space")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -195,34 +205,34 @@ impl Database {
 
     // ---------------- History ----------------
 
-    pub fn record_visit(&self, url: &str, title: &str) -> Result<()> {
+    pub fn record_visit(&self, space: SpaceId, url: &str, title: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO history (url, title, visit_count, last_visited_at) VALUES (?1, ?2, 1, ?3)
-             ON CONFLICT(url) DO UPDATE SET
+            "INSERT INTO history (space, url, title, visit_count, last_visited_at) VALUES (?4, ?1, ?2, 1, ?3)
+             ON CONFLICT(space, url) DO UPDATE SET
                 visit_count = visit_count + 1,
                 last_visited_at = excluded.last_visited_at,
                 title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE history.title END",
-            params![url, title, now()],
+            params![url, title, now(), space],
         )?;
         Ok(())
     }
 
-    pub fn update_title(&self, url: &str, title: &str) -> Result<()> {
+    pub fn update_title(&self, space: SpaceId, url: &str, title: &str) -> Result<()> {
         if title.is_empty() {
             return Ok(());
         }
-        self.conn.execute("UPDATE history SET title = ?2 WHERE url = ?1", params![url, title])?;
+        self.conn.execute("UPDATE history SET title = ?2 WHERE space = ?3 AND url = ?1", params![url, title, space])?;
         Ok(())
     }
 
-    pub fn list_history(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
+    pub fn list_history(&self, space: SpaceId, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
         let pattern = like_pattern(query);
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, url, title, visit_count, last_visited_at FROM history
-             WHERE ?1 = '%%' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             WHERE space = ?3 AND (?1 = '%%' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')
              ORDER BY last_visited_at DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![pattern, limit as i64], |r| {
+        let rows = stmt.query_map(params![pattern, limit as i64, space], |r| {
             Ok(HistoryEntry {
                 id: r.get(0)?,
                 url: r.get(1)?,
@@ -234,24 +244,25 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn delete_history(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM history WHERE id = ?1", params![id])?;
+    pub fn delete_history(&self, space: SpaceId, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM history WHERE space = ?1 AND id = ?2", params![space, id])?;
         Ok(())
     }
 
-    /// Forget every visit to a host. It then is no longer suggested, either.
+    /// Forget every visit to a host, in all spaces. It then is no longer suggested, either.
     pub fn forget_host(&self, host: &str) -> Result<()> {
-        let mut statement = self.conn.prepare("SELECT id, url FROM history WHERE instr(url, ?1) > 0")?;
-        let rows = statement.query_map(params![host], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-        for (id, _) in rows.iter().filter(|(_, url)| crate::services::host_of(url) == host) {
-            self.delete_history(*id)?;
+        let mut statement = self.conn.prepare("SELECT space, id, url FROM history WHERE instr(url, ?1) > 0")?;
+        let row = |r: &rusqlite::Row<'_>| Ok((r.get::<_, SpaceId>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?));
+        let rows = statement.query_map(params![host], row)?.collect::<Result<Vec<_>, _>>()?;
+        for (space, id, _) in rows.iter().filter(|(.., url)| crate::services::host_of(url) == host) {
+            self.delete_history(*space, *id)?;
         }
         Ok(())
     }
 
-    /// Delete history visited at or after `since` (unix seconds; 0 = everything).
-    pub fn clear_history(&self, since: i64) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM history WHERE last_visited_at >= ?1", params![since])?)
+    /// Delete history visited at or after `since` (unix seconds; 0 = everything), of one space or of all.
+    pub fn clear_history(&self, space: Option<SpaceId>, since: i64) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM history WHERE last_visited_at >= ?1 AND (?2 IS NULL OR space = ?2)", params![since, space])?)
     }
 
     // ---------------- Bookmarks ----------------
@@ -352,10 +363,10 @@ impl Database {
 
     // ---------------- Omnibox ----------------
 
-    /// Top history and bookmark matches for live address-bar autocomplete.
+    /// Top matches for live address-bar autocomplete: the bookmarks, and the history of this space.
     /// Bookmarks rank first, then history by visit count with a bonus for
     /// host-prefix matches ("git" → `https://github.com/...`).
-    pub fn search_omnibox(&self, query: &str, limit: usize) -> Result<Vec<Suggestion>> {
+    pub fn search_omnibox(&self, space: SpaceId, query: &str, limit: usize) -> Result<Vec<Suggestion>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -376,10 +387,10 @@ impl Database {
                        + (CASE WHEN lower(url) LIKE ?2 ESCAPE '\\' OR lower(url) LIKE ?3 ESCAPE '\\' THEN 5000 ELSE 0 END)
                        + (last_visited_at / 86400) AS score
                   FROM history
-                 WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+                 WHERE space = ?5 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')
              ) ORDER BY kind DESC, score DESC LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![contains, prefix, www_prefix, (limit * 3) as i64], |r| {
+        let rows = stmt.query_map(params![contains, prefix, www_prefix, (limit * 3) as i64, space], |r| {
             let kind: i64 = r.get(0)?;
             Ok(Suggestion {
                 kind: if kind == 2 { SuggestionKind::Bookmark } else { SuggestionKind::History },
@@ -402,11 +413,11 @@ impl Database {
 
     // ---------------- Downloads ----------------
 
-    pub fn insert_download(&self, filename: &str, url: &str, save_path: &Path, total: u64) -> Result<i64> {
+    pub fn insert_download(&self, space: SpaceId, filename: &str, url: &str, save_path: &Path, total: u64) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO downloads (filename, url, save_path, total_bytes, received_bytes, state, started_at)
-             VALUES (?1, ?2, ?3, ?4, 0, 'in_progress', ?5)",
-            params![filename, url, save_path.to_string_lossy(), total as i64, now()],
+            "INSERT INTO downloads (filename, url, save_path, total_bytes, received_bytes, state, started_at, space)
+             VALUES (?1, ?2, ?3, ?4, 0, 'in_progress', ?5, ?6)",
+            params![filename, url, save_path.to_string_lossy(), total as i64, now(), space],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -571,10 +582,10 @@ mod tests {
     fn a_host_is_forgotten_whole_and_alone() {
         let db = Database::open_in_memory().unwrap();
         for url in ["https://fake.example/", "http://fake.example:81/a?b", "https://example.com/?from=fake.example", "https://not.fake.example/"] {
-            db.record_visit(url, "").unwrap();
+            db.record_visit(1, url, "").unwrap();
         }
         db.forget_host("fake.example").unwrap();
-        let mut left: Vec<String> = db.list_history("", 9).unwrap().into_iter().map(|h| h.url).collect();
+        let mut left: Vec<String> = db.list_history(1, "", 9).unwrap().into_iter().map(|h| h.url).collect();
         left.sort();
         assert_eq!(left, ["https://example.com/?from=fake.example", "https://not.fake.example/"]);
     }
@@ -582,19 +593,19 @@ mod tests {
     #[test]
     fn history_upsert_and_search() {
         let db = Database::open_in_memory().unwrap();
-        db.record_visit("https://github.com/rust-lang", "Rust").unwrap();
-        db.record_visit("https://github.com/rust-lang", "").unwrap();
-        db.record_visit("https://example.com/github-mirror", "Mirror").unwrap();
-        let all = db.list_history("", 10).unwrap();
+        db.record_visit(1, "https://github.com/rust-lang", "Rust").unwrap();
+        db.record_visit(1, "https://github.com/rust-lang", "").unwrap();
+        db.record_visit(1, "https://example.com/github-mirror", "Mirror").unwrap();
+        let all = db.list_history(1, "", 10).unwrap();
         assert_eq!(all.len(), 2);
         let gh = all.iter().find(|h| h.url.contains("rust-lang")).unwrap();
         assert_eq!(gh.visit_count, 2);
         assert_eq!(gh.title, "Rust", "empty titles never overwrite");
 
-        let s = db.search_omnibox("git", 6).unwrap();
+        let s = db.search_omnibox(1, "git", 6).unwrap();
         assert_eq!(s[0].url, "https://github.com/rust-lang", "host-prefix match ranks first");
-        assert_eq!(db.search_omnibox("   ", 6).unwrap(), vec![]);
-        assert!(db.search_omnibox("100%", 6).unwrap().is_empty(), "wildcards are escaped");
+        assert_eq!(db.search_omnibox(1, "   ", 6).unwrap(), vec![]);
+        assert!(db.search_omnibox(1, "100%", 6).unwrap().is_empty(), "wildcards are escaped");
     }
 
     fn bar(db: &Database) -> Vec<String> {
@@ -697,10 +708,10 @@ mod tests {
     #[test]
     fn bookmarks_toggle_and_rank() {
         let db = Database::open_in_memory().unwrap();
-        db.record_visit("https://news.test/", "News").unwrap();
+        db.record_visit(1, "https://news.test/", "News").unwrap();
         assert!(db.toggle_bookmark("News", "https://news.test/").unwrap());
         assert!(db.is_bookmarked("https://news.test/").unwrap());
-        let s = db.search_omnibox("news", 6).unwrap();
+        let s = db.search_omnibox(1, "news", 6).unwrap();
         assert_eq!(s.len(), 1, "duplicates collapse");
         assert_eq!(s[0].kind, SuggestionKind::Bookmark);
         let id = db.bookmarks_in_folder(BOOKMARKS_BAR).unwrap()[0].id;
@@ -717,8 +728,8 @@ mod tests {
         let (kept, lost) = (dir.path().join("kept.bin"), dir.path().join("lost.bin"));
         std::fs::write(crate::downloads::segmented::meta_path(&kept), "{}").unwrap();
         let db = Database::open(&path).unwrap();
-        let a = db.insert_download("kept.bin", "https://x/k", &kept, 10).unwrap();
-        let b = db.insert_download("lost.bin", "https://x/l", &lost, 10).unwrap();
+        let a = db.insert_download(1, "kept.bin", "https://x/k", &kept, 10).unwrap();
+        let b = db.insert_download(1, "lost.bin", "https://x/l", &lost, 10).unwrap();
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(db.download(a).unwrap().unwrap().state, DownloadState::InProgress);
@@ -729,11 +740,11 @@ mod tests {
     #[test]
     fn downloads_are_kept_while_running() {
         let db = Database::open_in_memory().unwrap();
-        let id = db.insert_download("a.zip", "https://x/a.zip", Path::new("/tmp/a.zip"), 10).unwrap();
+        let id = db.insert_download(1, "a.zip", "https://x/a.zip", Path::new("/tmp/a.zip"), 10).unwrap();
         db.update_download(id, 10, 10, DownloadState::Completed).unwrap();
         let list = db.list_downloads(10).unwrap();
         assert_eq!(list[0].state, DownloadState::Completed);
-        let running = db.insert_download("b.zip", "https://x/b.zip", Path::new("/tmp/b.zip"), 10).unwrap();
+        let running = db.insert_download(1, "b.zip", "https://x/b.zip", Path::new("/tmp/b.zip"), 10).unwrap();
         assert!(!db.delete_download(running).unwrap(), "a running download is never forgotten");
         assert!(db.delete_download(id).unwrap());
         assert!(!db.delete_download(id).unwrap());

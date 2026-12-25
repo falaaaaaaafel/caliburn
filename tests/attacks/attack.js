@@ -47,7 +47,7 @@ function speed() {
     names: Object.getOwnPropertyNames(window).filter((n) => /caliburn|prism|cef/i.test(n)).join(),
     agent: navigator.userAgent,
     dnt: navigator.doNotTrack,
-    third_party_cookie: await attempt(() => framed("https://tracker.example:8943/frame.html")),
+    third_party_cookie: await attempt(() => framed(`https://tracker.example:${location.port}/frame.html`)),
   };
   for (const url of internal) {
     got["fetch " + url] = await attempt(async () => "read " + (await (await fetch(url)).text()).length);

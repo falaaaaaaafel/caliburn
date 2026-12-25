@@ -7,10 +7,11 @@ use slint::{ComponentHandle, Model};
 
 use super::strip::{self, Cover, SavedTab, Tab, TabId};
 use super::{App, Closed, NEW_TAB, address, in_browser, later, on_view};
-use crate::cef_engine::view::{Geometry, ViewKind, lock};
+use crate::cef_engine::view::{Geometry, lock};
 use crate::cef_engine::{View, ViewId, history};
 use crate::config::Tabs;
 use crate::services;
+use crate::spaces::SpaceId;
 use crate::system::memory::{Memory, Room};
 use crate::ui::{Frame, Popover, TabDrag, Turn};
 
@@ -227,8 +228,7 @@ impl App {
         let mut visible = Vec::new();
         for (surface, id) in panes.iter().enumerate() {
             let geometry = self.geometry(surface);
-            let (existing, home, from_home) =
-                self.strip.borrow().get(*id).map(|t| (t.view.clone(), t.is_home(), t.from_home)).unwrap_or_default();
+            let (existing, home) = self.strip.borrow().get(*id).map(|t| (t.view.clone(), t.is_home())).unwrap_or_default();
             if home {
                 if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
                     tab.last_used = Instant::now();
@@ -242,14 +242,10 @@ impl App {
                     view
                 }
                 None => {
-                    let Some(url) = self.strip.borrow().get(*id).map(|t| t.url.clone()) else { continue };
-                    let view = View::open(ViewKind::Tab, &url, geometry, self.id, from_home);
-                    if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
-                        tab.view = Some(view.clone());
-                        tab.loading = true;
-                        tab.crashed = false;
-                    }
-                    view
+                    let mut strip = self.strip.borrow_mut();
+                    let space = strip.space();
+                    let Some(tab) = strip.get_mut(*id) else { continue };
+                    tab.open(space, geometry, self.id)
                 }
             };
             if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
@@ -276,7 +272,7 @@ impl App {
             view.set_visible(false);
         }
         // There is one grown icon at a time. A tab that comes back later shows the home screen.
-        for tab in self.strip.borrow_mut().tabs.iter_mut().filter(|t| t.cover == Cover::Icon && !panes.contains(&t.id)) {
+        for tab in self.strip.borrow_mut().all_mut().filter(|t| t.cover == Cover::Icon && !panes.contains(&t.id)) {
             tab.cover = Cover::Home;
         }
         *self.shown.borrow_mut() = visible;
@@ -308,8 +304,11 @@ impl App {
         }
     }
 
+    /// The user wants `url` in a new tab.
     pub fn open_tab(&self, url: &str, active: bool) {
-        self.add_tab(Tab::new(url), active);
+        if !self.opens_new_elsewhere(url, active) {
+            self.add_tab(Tab { asked: true, ..Tab::new(url) }, active);
+        }
     }
 
     pub fn open_tab_from(&self, opener: ViewId, url: &str, foreground: bool) {
@@ -317,21 +316,39 @@ impl App {
         self.add_tab(Tab { opener, ..Tab::new(url) }, foreground);
     }
 
+    /// For whoever is not the user: an extension, a page out of sight. It does not change the space in front.
+    pub fn open_tab_in(&self, space: SpaceId, url: &str, active: bool) {
+        self.add_tab_at(Tab::new(url), active, Some(space), None);
+    }
+
+    pub(super) fn add_tab_in(&self, space: SpaceId, tab: Tab, active: bool) -> TabId {
+        self.add_tab_at(tab, active, Some(space), None)
+    }
+
+    /// Open it in a space, and go there.
+    pub(super) fn show_in(&self, space: SpaceId, url: &str) {
+        let id = self.add_tab_at(Tab::new(url), true, Some(space), None);
+        self.select(id);
+    }
+
+    /// The tab goes to the space of its page or its opener, else to the one in front.
     pub(super) fn add_tab(&self, tab: Tab, active: bool) -> TabId {
-        self.add_tab_at(tab, active, None)
+        self.add_tab_at(tab, active, None, None)
     }
 
     /// `at` puts the tab there instead of next to its opener or at the end.
-    fn add_tab_at(&self, mut tab: Tab, active: bool, at: Option<usize>) -> TabId {
-        // An app window has one page; everything else opens in the browser.
+    fn add_tab_at(&self, mut tab: Tab, active: bool, space: Option<SpaceId>, at: Option<usize>) -> TabId {
+        // An app window has one page; everything else opens in the browser, with the same logins.
         if self.is_app() && !self.strip.borrow().tabs.is_empty() {
             tab.opener = None;
+            let space = self.space();
             let id = in_browser(|browser| {
                 if let Some(view) = &tab.view {
                     view.move_to(browser.id);
                 }
-                let id = browser.add_tab(tab, active);
+                let id = browser.add_tab_at(tab, active, Some(space), None);
                 if active {
+                    browser.select(id);
                     browser.raise();
                 }
                 id
@@ -342,9 +359,29 @@ impl App {
             tab.icon = self.icon_of(&tab.url);
         }
         let sleeping = tab.view.is_none();
-        let id = self.strip.borrow_mut().insert(tab);
-        if let Some(at) = at {
-            self.strip.borrow_mut().move_to(id, at);
+        let (id, space) = {
+            let mut strip = self.strip.borrow_mut();
+            let id = match space {
+                Some(space) => strip.insert_in(space, tab),
+                None => strip.insert(tab),
+            };
+            let space = strip.space_of(id).unwrap_or_else(|| strip.space());
+            if let Some(at) = at {
+                strip.within(space, |strip| strip.move_to(id, at));
+            }
+            (id, space)
+        };
+        if space != self.space() {
+            self.strip.borrow_mut().within(space, |strip| {
+                if active || strip.active_tab().is_none() {
+                    strip.active = id;
+                }
+            });
+            if sleeping && self.ready.get() && room() != Room::Short {
+                self.load_in_background(id);
+            }
+            self.sync();
+            return id;
         }
         self.animate_open(id);
         if active || self.strip.borrow().active_tab().is_none() {
@@ -385,12 +422,11 @@ impl App {
     }
 
     fn load_in_background(&self, id: TabId) {
-        let Some(url) = self.strip.borrow().get(id).filter(|t| !t.is_home()).map(|t| t.url.clone()) else { return };
-        let view = View::open(ViewKind::Tab, &url, self.geometry(0), self.id, false);
-        view.set_visible(false);
-        if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
-            tab.view = Some(view);
-            tab.loading = true;
+        let geometry = self.geometry(0);
+        let mut strip = self.strip.borrow_mut();
+        let Some(space) = strip.space_of(id) else { return };
+        if let Some(tab) = strip.get_mut(id).filter(|t| !t.is_home()) {
+            tab.open(space, geometry, self.id).set_visible(false);
         }
     }
 
@@ -406,8 +442,12 @@ impl App {
         self.close_cards();
     }
 
-    /// The same while its card stays a card.
+    /// The same while its card stays a card. A tab of another space comes with that.
     fn put_in_front(&self, id: TabId) {
+        let space = self.strip.borrow().space_of(id);
+        if let Some(space) = space.filter(|space| *space != self.space()) {
+            return self.go_to(space, Some(id));
+        }
         self.turn_to(id);
         let changed = {
             let mut strip = self.strip.borrow_mut();
@@ -430,6 +470,7 @@ impl App {
         self.show_panes();
         self.sync();
         self.next_prompt();
+        self.show_waiting();
         if changed {
             // The bar keeps its text while it has the focus; now it has not.
             later(Duration::ZERO, App::sync_page);
@@ -524,6 +565,13 @@ impl App {
         if url.starts_with("caliburn://newtab") {
             return self.lead_home(id);
         }
+        if !self.opens_elsewhere(id, url) {
+            self.leave(id, url, cover, true);
+        }
+    }
+
+    /// `asked`: by the user.
+    fn leave(&self, id: TabId, url: &str, cover: Cover, asked: bool) {
         let icon = self.icon_of(url);
         let (view, from_home) = {
             let mut strip = self.strip.borrow_mut();
@@ -535,6 +583,10 @@ impl App {
                 tab.title.clear();
             }
             tab.url = url.to_string();
+            (tab.asked, tab.outside, tab.offer) = (asked, false, None);
+            if asked {
+                tab.offered.clear();
+            }
             tab.crashed = false;
             // What was found out about the last page.
             (tab.readable, tab.manifest, tab.certificate, tab.blocked_popup) = (false, false, None, None);
@@ -545,7 +597,7 @@ impl App {
                 // Whatever it showed before the home screen.
                 view.surface.clear();
             }
-            view.load(url);
+            view.load_new(url, asked);
         }
         if from_home || view.is_none() {
             self.show_panes();
@@ -655,10 +707,13 @@ impl App {
 
     /// Remove a tab; its page is gone or is closed now.
     pub(super) fn drop_tab(&self, id: TabId) {
+        let Some(space) = self.strip.borrow().space_of(id) else { return };
         let Some((index, tab, next)) = self.strip.borrow_mut().remove(id) else { return };
-        let closes_window = next.is_none() && strip::last_tab_closes_window(self.is_app(), self.services.config().general.close_window_with_last_tab);
+        let in_front = space == self.space();
+        let last = self.strip.borrow().all().next().is_none();
+        let closes_window = last && strip::last_tab_closes_window(self.is_app(), self.services.config().general.close_window_with_last_tab);
         // Before anything below can redraw the strip.
-        if !closes_window && !self.quitting.get() {
+        if in_front && !closes_window && !self.quitting.get() {
             self.animate_close(id);
         }
         if let Some(view) = &tab.view {
@@ -666,9 +721,9 @@ impl App {
             view.close();
         }
         if !tab.is_home() && tab.url != "about:blank" {
-            let saved = SavedTab { url: tab.url.clone(), title: tab.title.clone(), pinned: tab.pinned, muted: tab.muted, group: tab.group };
+            let saved = tab.saved();
             let mut closed = self.closed.borrow_mut();
-            closed.push(Closed { tab: saved, index });
+            closed.push(Closed { space, tab: saved, index });
             if closed.len() > CLOSED_LIMIT {
                 closed.remove(0);
             }
@@ -678,7 +733,8 @@ impl App {
         }
         let was_active = self.strip.borrow().active == id;
         match next {
-            None if closes_window => self.quit(),
+            _ if closes_window => self.quit(),
+            _ if !in_front => self.sync(),
             None => self.new_tab(),
             Some(next) if was_active => self.put_in_front(next),
             Some(_) => {
@@ -710,11 +766,18 @@ impl App {
     }
 
     pub(super) fn reopen_closed(&self) {
-        let count = self.closed.borrow().len();
-        match count.checked_sub(1) {
+        let space = self.space();
+        let last = self.closed.borrow().iter().rposition(|closed| closed.space == space);
+        match last {
             Some(last) => self.reopen_closed_at(last),
             None => self.toast("There is no closed tab to bring back."),
         }
+    }
+
+    /// There is a tab of this space to bring back.
+    pub(super) fn has_closed(&self) -> bool {
+        let space = self.space();
+        self.closed.borrow().iter().any(|closed| closed.space == space)
     }
 
     pub(super) fn reopen_closed_at(&self, at: usize) {
@@ -725,10 +788,10 @@ impl App {
             }
             all.remove(at)
         };
-        let SavedTab { url, title, pinned, muted, group } = closed.tab;
+        let SavedTab { url, title, pinned, muted, group, outside } = closed.tab;
         let group = group.filter(|g| self.strip.borrow().group(*g).is_some());
         // Back where it was, before the strip is drawn: only its own row animates.
-        self.add_tab_at(Tab { title, pinned, muted, group, ..Tab::new(&url) }, true, Some(closed.index));
+        self.add_tab_at(Tab { title, pinned, muted, group, outside, ..Tab::new(&url) }, true, Some(closed.space), Some(closed.index));
     }
 
     // ---------------- Changing ----------------
@@ -736,10 +799,13 @@ impl App {
     pub(super) fn change(&self, id: TabId, f: impl FnOnce(&mut Tab)) {
         {
             let mut strip = self.strip.borrow_mut();
-            if let Some(tab) = strip.get_mut(id) {
-                f(tab);
-            }
-            strip.tidy();
+            let Some(space) = strip.space_of(id) else { return };
+            strip.within(space, |strip| {
+                if let Some(tab) = strip.get_mut(id) {
+                    f(tab);
+                }
+                strip.tidy();
+            });
         }
         self.sync();
     }
@@ -824,8 +890,7 @@ impl App {
         let tired: Vec<TabId> = self
             .strip
             .borrow()
-            .tabs
-            .iter()
+            .all()
             .filter(|t| idle_for_sleep(t, &config.tabs, room) && !panes.contains(&t.id))
             .filter(|t| t.view.as_ref().is_some_and(|v| !shown.contains(&v.id) && !is_busy(v)))
             .map(|t| t.id)
@@ -869,8 +934,11 @@ impl App {
 
     pub fn change_tab(&self, view: ViewId, url: Option<String>, active: Option<bool>, muted: Option<bool>, pinned: Option<bool>) {
         let Some(id) = self.strip.borrow_mut().by_view(view).map(|t| t.id) else { return };
-        if let Some(url) = url {
-            self.navigate(id, &url);
+        // Nobody but the user may bring another space to the front, not even by a detour.
+        if let Some(url) = url
+            && !self.extension_leads_elsewhere(id, &url)
+        {
+            self.leave(id, &url, Cover::Home, false);
         }
         if let Some(muted) = muted {
             self.set_muted(id, muted);
@@ -879,7 +947,15 @@ impl App {
             self.change(id, |t| t.pinned = pinned);
         }
         if active == Some(true) {
-            self.select(id);
+            let mut strip = self.strip.borrow_mut();
+            match strip.space_of(id) {
+                // It comes to the front there, and is seen when the user goes there.
+                Some(space) if space != strip.space() => strip.within(space, |strip| strip.active = id),
+                _ => {
+                    drop(strip);
+                    self.select(id);
+                }
+            }
         }
     }
 

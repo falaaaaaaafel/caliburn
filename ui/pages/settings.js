@@ -102,18 +102,20 @@ async function recolor(hex) {
 
 // ---------------- Privacy ----------------
 
-const PERMISSIONS = { shield: "Ad blocking", cookies: "Cookies", camera: "Camera", microphone: "Microphone", notifications: "Notifications", popups: "Pop-ups", location: "Location", javascript: "JavaScript", zoom: "Zoom", trust: "Full speed", never_save_passwords: "Never save passwords" };
+const PERMISSIONS = { shield: "Ad blocking", cookies: "Cookies", camera: "Camera", microphone: "Microphone", notifications: "Notifications", popups: "Pop-ups", location: "Location", javascript: "JavaScript", zoom: "Zoom", trust: "Full speed", space: "Always opens in", never_save_passwords: "Never save passwords" };
 
 async function privacy() {
   const p = data.config.privacy;
   const sites = await api("sites");
   const custom = h("textarea", { value: p.custom_filters, spellcheck: "false", "aria-label": "Own filters", placeholder: "||ads.example.com^\nexample.com##.banner" });
   const clear = async () => {
-    const boxes = [["history", "History"], ["cookies", "Cookies (signs you out everywhere, whatever the period)"], ["cache", "Cached files"], ["downloads", "List of downloads"]]
+    const boxes = [["history", "History"], ["cookies", "Cookies (signs you out of every site, whatever the period)"], ["cache", "Cached files"], ["downloads", "List of downloads"]]
       .map(([id, label]) => [id, label, h("input", { type: "checkbox", checked: id !== "downloads" })]);
     const since = h("select", {}, [[1, "Last hour"], [24, "Last day"], [168, "Last week"], [0, "Everything"]].map(([v, text]) => h("option", { value: v }, text)));
-    const done = await dialog("Clear browsing data", [field("Period", since), boxes.map(([, label, box]) => h("label", { class: "check" }, box, label))], "Clear", () =>
-      api("settings/clear", { hours: Number(since.value), ...Object.fromEntries(boxes.map(([id, , box]) => [id, box.checked])) }), { danger: true });
+    const spaces = await api("settings/spaces");
+    const where = h("select", {}, h("option", { value: "all" }, "All spaces"), h("option", { value: "here" }, `Only ${spaces.here}`));
+    const done = await dialog("Clear browsing data", [spaces.several && field("Where (the list of downloads is the same in all spaces)", where), field("Period", since), boxes.map(([, label, box]) => h("label", { class: "check" }, box, label))], "Clear", () =>
+      api("settings/clear", { hours: Number(since.value), here: where.value === "here", ...Object.fromEntries(boxes.map(([id, , box]) => [id, box.checked])) }), { danger: true });
     if (done) toast("Browsing data cleared.");
   };
   return [card(

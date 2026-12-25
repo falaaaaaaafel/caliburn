@@ -60,11 +60,11 @@ impl App {
         let shown = self.strip.borrow().panes();
         let popup = self.popup.borrow().clone();
         let what = |view: &View| Recording(view.records.load(Ordering::Relaxed));
+        // Of every space, whichever is in front.
         let mut rows: Vec<RecordingRow> = self
             .strip
             .borrow()
-            .tabs
-            .iter()
+            .all()
             .filter_map(|t| Some((t, t.view.as_ref()?)))
             .filter(|(_, view)| what(view).0 != 0)
             .map(|(t, view)| RecordingRow {
@@ -151,6 +151,7 @@ impl App {
             self.ui.invoke_focus_tabs();
         }
         if goes {
+            later(Duration::ZERO, App::show_waiting);
             self.ui.invoke_focus_page();
         }
     }
@@ -170,7 +171,7 @@ impl App {
         }
         self.services.sites.set(&site_of(&host), GENUINE, Some("yes"));
         // Also in the other tabs that show it.
-        for tab in &mut self.strip.borrow_mut().tabs {
+        for tab in self.strip.borrow_mut().all_mut() {
             tab.imitates.take_if(|(other, _)| site_of(other) == site_of(&host));
         }
         self.sync();

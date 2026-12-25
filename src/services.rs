@@ -14,6 +14,7 @@ use crate::extensions::userscripts::Userscripts;
 use crate::media::Media;
 use crate::profiles::{Profile, Profiles};
 use crate::sites::Sites;
+use crate::spaces::Spaces;
 use crate::storage::db::Database;
 use crate::vault::Vault;
 use crate::vault::auth::AuthGate;
@@ -27,6 +28,7 @@ pub struct Services {
     config: RwLock<Arc<Config>>,
     pub adblock: Adblock,
     pub sites: Sites,
+    pub spaces: Spaces,
     pub vault: Vault,
     /// Asks who is at the keyboard before saved passwords are shown.
     pub gate: AuthGate,
@@ -70,6 +72,7 @@ pub fn init(profiles: Profiles, profile: &Profile) -> Result<&'static Services> 
         profile_id: profile.id.clone(),
         adblock: Adblock::new(dir.join("filters"), blocked),
         sites: Sites::load(&db),
+        spaces: Spaces::load(&db)?,
         vault: Vault::new(&profile.id, &dir, &db),
         gate: AuthGate::default(),
         userscripts: Userscripts::load(&db, dir.join("userscripts"), &config),

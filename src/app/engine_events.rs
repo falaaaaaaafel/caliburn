@@ -10,12 +10,13 @@ use super::strip::{Certificate, Cover, Tab, TabId};
 use super::{App, NEW_TAB, later, on_view, relaunched, windows};
 use crate::cef_engine::{EngineEvent, View, ViewId, certs, history};
 use crate::services;
+use crate::spaces::SpaceId;
 use crate::system::tab_icons;
 
 /// Entry point for `cef_engine::emit`; runs on the UI thread.
 pub fn on_engine_event(event: EngineEvent) {
     match event {
-        EngineEvent::Relaunched { args, app } => relaunched(args, app),
+        EngineEvent::Relaunched { args, app, space } => relaunched(args, app, space),
         EngineEvent::DownloadsChanged => windows::all().iter().for_each(|w| windows::enter(w, App::refresh_downloads)),
         EngineEvent::HardwareFailed => windows::all().iter().for_each(|w| windows::enter(w, App::use_software_frames)),
         event => {
@@ -37,6 +38,13 @@ impl App {
         let tab = strip.by_view(view)?;
         f(tab);
         Some(tab.id)
+    }
+
+    /// The space of a page. Without it, the one in front.
+    pub(super) fn space_of(&self, view: ViewId) -> SpaceId {
+        let mut strip = self.strip.borrow_mut();
+        let space = strip.by_view(view).and_then(|t| t.view.as_ref().map(|v| v.space));
+        space.unwrap_or_else(|| strip.space())
     }
 
     fn engine_event(&self, event: EngineEvent) {
@@ -61,6 +69,7 @@ impl App {
             EngineEvent::Address { view, url } => self.address_changed(view, &url),
             EngineEvent::Title { view, title } => {
                 let mut url = String::new();
+                let space = self.space_of(view);
                 // The empty document that stands for the home screen has a title, too.
                 self.tab_of(view, |t| {
                     if !t.is_home() && !t.is_opening() {
@@ -69,7 +78,7 @@ impl App {
                     }
                 });
                 if is_web(&url) && !title.is_empty() {
-                    self.write(move |db| drop(db.update_title(&url, &title)));
+                    self.write(move |db| drop(db.update_title(space, &url, &title)));
                 }
                 self.sync();
             }
@@ -155,6 +164,7 @@ impl App {
                 self.sync_page();
             }
             EngineEvent::OpenTab { opener, url, foreground } => self.open_tab_from(opener, &url, foreground),
+            EngineEvent::Elsewhere { view, url, space, asked, tab } => self.page_leads_elsewhere(view, url, space, asked, tab),
             EngineEvent::InstallScript { url } => self.install_script(&url),
             EngineEvent::OpenExternal { view, url } => self.ask_external(view, &url),
             EngineEvent::Recording { .. } => self.sync_recordings(),
@@ -229,6 +239,10 @@ impl App {
         let Some(id) = self.tab_of(view, |t| {
             before = std::mem::replace(&mut t.url, url.to_string());
             t.imitates = imitates;
+            if services::host_of(&before) != services::host_of(url) {
+                // Another page is not to blame for it.
+                t.offer = None;
+            }
             loading = t.loading;
             // The icon only changes with the origin; a single-page app keeps its own.
             plan = icon_plan(&before, url, icon.is_some());
@@ -270,7 +284,8 @@ impl App {
         // Pages that change their address without loading (single-page apps).
         if !loading && before != url && is_web(url) {
             let (url, title) = (url.to_string(), self.strip.borrow().get(id).map(|t| t.title.clone()).unwrap_or_default());
-            self.write(move |db| drop(db.record_visit(&url, &title)));
+            let space = self.space_of(view);
+            self.write(move |db| drop(db.record_visit(space, &url, &title)));
         }
         self.refresh_bookmarked();
         if leaves {
@@ -292,7 +307,8 @@ impl App {
         };
         if is_web(url) && (200..400).contains(&status) {
             let (url, title) = (url.to_string(), title);
-            self.write(move |db| drop(db.record_visit(&url, &title)));
+            let space = self.space_of(view);
+            self.write(move |db| drop(db.record_visit(space, &url, &title)));
         }
         let Some(v) = self.views().into_iter().find(|v| v.id == view) else { return };
         if let Some((x, y)) = scroll {
@@ -365,7 +381,7 @@ impl App {
     /// Shared textures do not work here: open every page again without them.
     fn use_software_frames(&self) {
         eprintln!("caliburn: GPU frame sharing is not available here; pages are drawn from memory");
-        let views: Vec<View> = self.strip.borrow_mut().tabs.iter_mut().filter_map(|t| t.view.take()).collect();
+        let views: Vec<View> = self.strip.borrow_mut().all_mut().filter_map(|t| t.view.take()).collect();
         for view in views {
             self.forget_view(view.id);
             view.close();

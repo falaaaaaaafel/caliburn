@@ -134,7 +134,7 @@ pub fn received(view: &View, origin: Origin, body: Value) {
                 if let Err(err) = result {
                     crate::app::notify_error(format!("The extension could not be changed: {err:#}"));
                 }
-                let ids: Vec<String> = manager.entries().into_iter().map(|e| e.record.id).collect();
+                let ids: Vec<String> = manager.ids().into_iter().collect();
                 cdp::reply(&view, &origin, &json!({ "t": "installed", "ids": ids }));
             });
         }

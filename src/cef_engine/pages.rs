@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use super::view::lock;
 use super::text;
 use crate::services;
+use crate::spaces::SpaceId;
 
 pub const SCHEME: &str = "caliburn";
 /// Must match `shim.js` and the CSP source in `crx.rs`.
@@ -194,8 +195,11 @@ fn trusted_caller(frame_url: Option<&str>, sent_token: &str, secret: &str, page:
     frame_ok && !secret.is_empty() && sent_token == token_for(secret, page)
 }
 
+// Of one space: what a page sees of the history is that of the space it is open in.
 wrap_scheme_handler_factory! {
-    struct Factory;
+    struct Factory {
+        space: SpaceId,
+    }
 
     impl SchemeHandlerFactory {
         // CEF's IO thread.
@@ -213,8 +217,8 @@ wrap_scheme_handler_factory! {
                 if !trusted {
                     return Some(respond(Response::error(403, "not allowed")));
                 }
-                let (call, body) = (call.to_string(), post_body(request));
-                return Some(respond_later(move || crate::app::api::answer(&host, &call, &body)));
+                let (space, call, body) = (self.space, call.to_string(), post_body(request));
+                return Some(respond_later(move || crate::app::api::answer(space, &host, &call, &body)));
             }
             Some(respond_later(move || crate::app::internal::page(&host, &path, &url)))
         }
@@ -223,6 +227,7 @@ wrap_scheme_handler_factory! {
 
 wrap_resource_request_handler! {
     struct Bridge {
+        space: SpaceId,
         origin: String,
     }
 
@@ -240,8 +245,8 @@ wrap_resource_request_handler! {
         ) -> Option<ResourceHandler> {
             let request = request?;
             let call = bridge_call(&text(request.url()))?;
-            let (origin, body) = (self.origin.clone(), post_body(request));
-            Some(respond_later(move || crate::extensions::bridge::answer(&origin, &call, &body)))
+            let (space, origin, body) = (self.space, self.origin.clone(), post_body(request));
+            Some(respond_later(move || crate::extensions::bridge::answer(space, &origin, &call, &body)))
         }
     }
 }
@@ -249,51 +254,23 @@ wrap_resource_request_handler! {
 /// The handler for a `caliburn-bridge://` request. It is chosen here and not by the
 /// scheme factory, because Chromium tells only request handlers who is asking:
 /// a custom scheme gets no `Origin` header.
-pub fn bridge_requests(request: Option<&mut Request>, initiator: Option<&CefString>) -> Option<ResourceRequestHandler> {
+pub fn bridge_requests(space: SpaceId, request: Option<&mut Request>, initiator: Option<&CefString>) -> Option<ResourceRequestHandler> {
     bridge_call(&text(request?.url()))?;
     // Anyone else gets a network error, so that web pages learn nothing from trying.
     let origin = initiator?.to_string();
     if !origin.starts_with("chrome-extension://") {
         return None;
     }
-    Some(Bridge::new(origin.trim_end_matches('/').to_string()))
+    Some(Bridge::new(space, origin.trim_end_matches('/').to_string()))
 }
 
-// Requests of no page, such as those of an extension's service worker.
-wrap_request_context_handler! {
-    struct WorkerRequests;
-
-    impl RequestContextHandler {
-        fn resource_request_handler(
-            &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, request: Option<&mut Request>,
-            _is_navigation: i32, _is_download: i32, request_initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>,
-        ) -> Option<ResourceRequestHandler> {
-            bridge_requests(request, request_initiator)
-        }
-    }
-}
-
-/// CEF hands a worker's requests to a handler of "a context sharing the same storage".
-/// The global context cannot be given one, so this second context exists to carry it.
-static WORKERS: Mutex<Option<RequestContext>> = Mutex::new(None);
-
-/// Before `cef::shutdown`, which wants every CEF object released.
-pub fn release() {
-    *lock(&WORKERS) = None;
-}
-
-pub fn register() {
+/// Answer Caliburn's own addresses in a space. Chromium asks each profile's own list.
+pub(super) fn register(space: SpaceId, context: &RequestContext) {
     for scheme in [SCHEME, BRIDGE_SCHEME] {
-        if register_scheme_handler_factory(Some(&scheme.into()), None, Some(&mut Factory::new())) != 1 {
+        if context.register_scheme_handler_factory(Some(&scheme.into()), None, Some(&mut Factory::new(space))) != 1 {
             eprintln!("caliburn: the {scheme}:// addresses could not be registered");
         }
     }
-    let mut global = request_context_get_global_context();
-    let shared = request_context_cef_create_context_shared(global.as_mut(), Some(&mut WorkerRequests::new()));
-    if shared.is_none() {
-        eprintln!("caliburn: extensions cannot reach Caliburn from the background");
-    }
-    *lock(&WORKERS) = shared;
 }
 
 #[cfg(test)]

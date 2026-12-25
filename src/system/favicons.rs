@@ -96,6 +96,14 @@ pub fn store(dir: &Path, host: &str, icon: &RgbaImage) -> Result<()> {
     keep(dir, host, &pictures::to_png(icon).context("the icon cannot be packed")?)
 }
 
+/// Forget what is kept of a host.
+pub fn forget(dir: &Path, host: &str) {
+    if let Some(path) = path_of(dir, host) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(dir.join(format!("{host}.none")));
+    }
+}
+
 /// The cached icon for the bookmarks.
 pub fn image(dir: &Path, host: &str) -> Option<slint::Image> {
     Some(pictures::to_slint(&pictures::within(pictures::decode(&cached_bytes(dir, host)?)?, BOOKMARK)))

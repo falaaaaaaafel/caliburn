@@ -34,8 +34,8 @@ async function draw() {
 show(h("main", {},
   h("div", { class: "top" }, h("h1", {}, "History"), search,
     button("Clear history…", async () => {
-      if (await confirm("Clear all history?", "Every visited page is removed from this profile. This cannot be undone.", "Clear history")) {
-        await api("settings/clear", { history: true });
+      if (await confirm("Clear all history?", "Everything on this page is removed, also what is not shown yet. This cannot be undone.", "Clear history")) {
+        await api("settings/clear", { history: true, here: true });
         toast("History cleared.");
         await draw();
       }

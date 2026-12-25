@@ -14,11 +14,12 @@ import { Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMon
 import { Wallpaper } from "home.slint";
 import { HomeSheets } from "homesheets.slint";
 import { AppHeader } from "appheader.slint";
+import { Spaces, SpaceRow, SpaceNotice } from "spaces.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 import { SandboxRefused } from "refused.slint";
 
-export { SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm, Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph }
+export { SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm, Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph, Spaces, SpaceRow, SpaceNotice }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Caliburn";
@@ -65,6 +66,7 @@ export component AppWindow inherits Window {
     public function blur-omnibox() { address-bar.blur-address(); }
     public function focus-find() { find.focus-input(); }
     public function focus-tabs() { island.focus-tabs(); }
+    public function focus-spaces(ringed: bool) { island.focus-spaces(ringed); }
 
     // Keep the standard widgets in step with the theme.
     private property <bool> dark: Theme.dark;

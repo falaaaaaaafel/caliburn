@@ -7,12 +7,14 @@
 //!
 //! One Caliburn process serves one profile: its `root_cache_path` is the
 //! profile's own folder, so cookies, cache, extensions and crashes of two
-//! profiles never meet, and both can be open at the same time.
+//! profiles never meet, and both can be open at the same time. Inside it the
+//! spaces are kept apart by [`contexts`].
 
 pub mod branding;
 pub mod cdp;
 pub mod certs;
 pub mod client;
+pub mod contexts;
 pub mod cookies;
 pub mod drag;
 pub mod history;
@@ -26,7 +28,7 @@ pub mod surface;
 pub mod view;
 pub mod widevine;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -73,6 +75,8 @@ pub struct Launch {
 struct Switches {
     list: Vec<(&'static str, Option<&'static str>)>,
     render_node: Option<String>,
+    /// Its folder.
+    chromium: PathBuf,
 }
 
 // On Intel-primary hybrid laptops Chromium can probe only the NVIDIA node,
@@ -94,7 +98,7 @@ fn intel_render_node(drm: &Path) -> Option<String> {
     intel.filter(|_| nvidia)
 }
 
-fn switches(launch: &Launch) -> Switches {
+fn switches(launch: &Launch, chromium: &Path) -> Switches {
     let mut list = vec![
         // The pipe makes Chromium claim it is driven by automation. It is not: a person is browsing.
         // CEF 158's FedCM account chooser dereferences a missing Chrome window
@@ -139,7 +143,7 @@ fn switches(launch: &Launch) -> Switches {
     } else {
         None
     };
-    Switches { list, render_node }
+    Switches { list, render_node, chromium: chromium.into() }
 }
 
 wrap_app! {
@@ -183,13 +187,13 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            self.switches.as_ref().map(|s| CaliburnProcess::new(s.render_node.is_some()))
+            self.switches.as_ref().map(|s| CaliburnProcess::new(s.render_node.is_some(), s.chromium.clone()))
         }
     }
 }
 
 wrap_browser_process_handler! {
-    struct CaliburnProcess { intel_video: bool, }
+    struct CaliburnProcess { intel_video: bool, chromium: PathBuf, }
 
     impl BrowserProcessHandler {
         // Linux can fork the GPU process from a zygote. Let libva choose the
@@ -203,7 +207,7 @@ wrap_browser_process_handler! {
         }
 
         fn on_context_initialized(&self) {
-            pages::register();
+            contexts::start(&self.chromium);
             *READY.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             READY.1.notify_all();
         }
@@ -211,13 +215,14 @@ wrap_browser_process_handler! {
         // Another `caliburn` was started for this profile: open its address here.
         fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _directory: Option<&CefString>) -> i32 {
             let mut args = CefStringList::default();
-            let mut app = String::new();
+            let (mut app, mut space) = (String::new(), String::new());
             if let Some(line) = command_line {
                 line.arguments(Some(&mut args));
                 app = text(line.switch_value(Some(&"app".into())));
+                space = text(line.switch_value(Some(&"space".into())));
             }
             let args = args.into_iter().map(|a| a.to_string()).collect();
-            emit(EngineEvent::Relaunched { args, app: Some(app).filter(|a| !a.is_empty()) });
+            emit(EngineEvent::Relaunched { args, app: Some(app).filter(|a| !a.is_empty()), space: space.parse().ok() });
             1
         }
     }
@@ -287,7 +292,7 @@ pub fn start(launch: &Launch, cache_root: &Path) -> Result<Started> {
         background_color: 0xffff_ffff,
         ..Default::default()
     };
-    let mut app = CaliburnApp::new(Some(Arc::new(switches(launch))));
+    let mut app = CaliburnApp::new(Some(Arc::new(switches(launch, cache_root))));
     if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
         // CEF forwards our arguments to a running instance and reports "normal exit".
         if get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32 {
@@ -366,9 +371,9 @@ mod tests {
 
     #[test]
     fn software_launch_disables_gpu_and_leaves_device_selection_alone() {
-        let args = switches(&Launch::default());
+        let args = switches(&Launch::default(), Path::new("/tmp"));
         assert!(args.list.contains(&("disable-gpu", None)));
         assert!(args.render_node.is_none());
-        assert!(!switches(&Launch { hardware: true, ..Launch::default() }).list.contains(&("disable-gpu", None)));
+        assert!(!switches(&Launch { hardware: true, ..Launch::default() }, Path::new("/tmp")).list.contains(&("disable-gpu", None)));
     }
 }

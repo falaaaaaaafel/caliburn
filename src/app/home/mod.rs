@@ -5,6 +5,7 @@
 //! fills the widgets.
 
 mod background;
+pub(super) use background::forget as forget_picture;
 mod clock;
 mod focus;
 mod grid;
@@ -28,6 +29,7 @@ pub(super) use self::store::{Kind, Size};
 use super::strip::Cover;
 use super::{App, initial, later, model, prompts, windows};
 use crate::services::{self, db};
+use crate::spaces::SpaceId;
 use crate::storage::topsites_db::site_host;
 use crate::system::favicons;
 use crate::ui::{GalleryEntry, Home, HomeGrid, HomeItem, HomeKind, HomeMorph};
@@ -61,7 +63,8 @@ struct Tile {
 }
 
 pub struct Desk {
-    store: RefCell<Option<store::Home>>,
+    /// Of the space in front, or of the last one that had something on it.
+    store: RefCell<Option<(SpaceId, store::Home)>>,
     halves: [Half; 2],
     grids: Rc<VecModel<HomeGrid>>,
     pages: Rc<VecModel<i32>>,
@@ -225,17 +228,20 @@ impl App {
 
     /// What is on the home screen. It is read when it is needed for the first time.
     fn with_home<T>(&self, f: impl FnOnce(&mut store::Home) -> T) -> T {
-        if self.home.store.borrow().is_none() {
-            let stored = store::Home::load(&db());
+        let space = self.space();
+        if self.home.store.borrow().as_ref().is_none_or(|(of, _)| *of != space) {
+            self.save_home();
+            self.home.unread.set(false);
+            let stored = store::Home::load(&db(), space);
             let stored = stored.unwrap_or_else(|err| {
                 eprintln!("caliburn: the home screen cannot be read: {err:#}");
                 self.home.unread.set(true);
                 later(Duration::ZERO, |app| app.error("Your home screen could not be read. What you change on this one will not be saved."));
                 store::Home::default()
             });
-            *self.home.store.borrow_mut() = Some(stored);
+            *self.home.store.borrow_mut() = Some((space, stored));
         }
-        f(self.home.store.borrow_mut().get_or_insert_default())
+        f(&mut self.home.store.borrow_mut().get_or_insert_default().1)
     }
 
     /// Something is different: save it a little later; many changes make one write.
@@ -249,9 +255,9 @@ impl App {
         if !self.home.unsaved.replace(false) || self.home.unread.get() {
             return;
         }
-        let stored = self.with_home(|home| home.clone());
+        let Some((space, stored)) = self.home.store.borrow().clone() else { return };
         self.write(move |db| {
-            if let Err(err) = stored.save(db) {
+            if let Err(err) = stored.save(db, space) {
                 eprintln!("caliburn: the home screen was not saved: {err:#}");
             }
         });
@@ -279,6 +285,16 @@ impl App {
             self.look_at_widgets();
             self.rest_wallpaper();
         }
+    }
+
+    /// Another space comes to the front, with a home screen of its own.
+    pub(super) fn leave_home_screen(&self) {
+        self.save_home();
+        self.leave_home();
+        self.home.visible.set(false);
+        self.home.halves.iter().for_each(|half| half.page.set(0));
+        self.ui.global::<Home>().set_gliding(false);
+        self.rest_wallpaper();
     }
 
     /// The settings or the system's colours changed.
@@ -472,7 +488,10 @@ impl App {
         }
         self.rearrange();
         let message = format!("“{}” was removed.", removed.item.label());
+        let space = self.space();
         self.toast_with(&message, "Undo", move |app| {
+            // It was on the home screen of that one.
+            app.enter_space(space);
             app.with_home(|home| home.put_back(removed));
             app.rearrange();
         });
@@ -538,7 +557,7 @@ impl App {
     fn ask_for_icon(&self, url: &str) {
         let host = services::host_of(url);
         let asked = self.home.asked.borrow().contains(&host);
-        if !asked && db().was_visited(&host).unwrap_or(false) {
+        if !asked && db().was_visited(self.space(), &host).unwrap_or(false) {
             self.fetch_icon(host);
         }
     }

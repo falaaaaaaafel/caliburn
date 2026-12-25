@@ -5,13 +5,14 @@
 //! handed to its content settings.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use cef::*;
 
-use crate::cef_engine::on_ui;
+use crate::cef_engine::contexts;
 use crate::config::Config;
 use crate::services::{db, host_of};
+use crate::spaces::SpaceId;
 use crate::storage::db::Database;
 
 pub const SHIELD: &str = "shield";
@@ -28,6 +29,8 @@ pub const GENUINE: &str = "genuine";
 /// "allow" = always at full speed, "block" = always strict; nothing = Caliburn decides.
 pub const TRUST: &str = "trust";
 pub const NO_PASSWORDS: &str = "never_save_passwords";
+/// The number of the space a site always opens in. Kept for the whole site ([`site_of`]).
+pub const SPACE: &str = "space";
 
 /// Permissions shown in the site popover.
 pub const PERMISSIONS: [(&str, &str); 7] = [
@@ -94,6 +97,8 @@ type Table = HashMap<String, HashMap<String, String>>;
 #[derive(Default)]
 pub struct Sites {
     table: RwLock<Table>,
+    /// Sites that may open in a space although they have another one, until Caliburn is closed.
+    staying: Mutex<HashSet<(SpaceId, String)>>,
     /// Hosts whose https version failed in this session.
     http_only: Mutex<HashSet<String>>,
     /// Sites and extensions that run at full speed, as last told to Chromium (addresses).
@@ -126,21 +131,26 @@ fn content_type(key: &str) -> Option<ContentSettingTypes> {
     })
 }
 
-fn push_to_chromium(host: &str, key: &str, value: Option<&str>) {
+/// Chromium's own name for a permission that pages ask the user for.
+fn answered(key: &str) -> Option<&'static str> {
+    match key {
+        NOTIFICATIONS => Some("notifications"),
+        LOCATION => Some("geolocation"),
+        _ => None,
+    }
+}
+
+fn tell(context: &RequestContext, host: &str, key: &str, value: Option<&str>) {
     let Some(kind) = content_type(key) else { return };
     let value = match value {
         Some("allow") => ContentSettingValues::ALLOW,
         Some("block") => ContentSettingValues::BLOCK,
         _ => ContentSettingValues::DEFAULT,
     };
-    let urls = [format!("https://{host}/"), format!("http://{host}/")];
-    on_ui(move || {
-        let Some(context) = request_context_get_global_context() else { return };
-        for url in &urls {
-            // Cookies are decided by the cookie's own site, everything else by the page.
-            context.set_content_setting(Some(&url.as_str().into()), Some(&url.as_str().into()), kind, value);
-        }
-    });
+    for url in [format!("https://{host}/"), format!("http://{host}/")] {
+        // Cookies are decided by the cookie's own site, everything else by the page.
+        context.set_content_setting(Some(&url.as_str().into()), Some(&url.as_str().into()), kind, value);
+    }
 }
 
 fn address_of(site: &str) -> String {
@@ -160,6 +170,24 @@ fn set_compiler(context: &RequestContext, address: Option<&str>, value: ContentS
     }
 }
 
+fn general_rules(context: &RequestContext, config: &Config) {
+    let set = |name: &str, fill: &dyn Fn(&Value) -> bool| {
+        let Some(mut value) = value_create() else { return };
+        // CEF refuses the call (returning 0, no message) unless `error` points at a
+        // real string, so it must not be `CefString::default()`.
+        let mut error = CefString::from("");
+        if !fill(&value) || context.set_preference(Some(&name.into()), Some(&mut value), Some(&mut error)) != 1 {
+            eprintln!("caliburn: {name} could not be set: {error}");
+        }
+    };
+    // Calls still work, but a page cannot use them to learn the computer's address at home.
+    set("webrtc.ip_handling_policy", &|v| v.set_string(Some(&"default_public_interface_only".into())) == 1);
+    // 1 = block third-party cookies, 0 = allow.
+    set("profile.cookie_controls_mode", &|v| v.set_int(i32::from(config.privacy.block_third_party_cookies)) == 1);
+    let compiler = if config.privacy.strict_unknown_sites { ContentSettingValues::BLOCK } else { ContentSettingValues::ALLOW };
+    set_compiler(context, None, compiler);
+}
+
 impl Sites {
     pub fn load(db: &Database) -> Self {
         let mut table = Table::new();
@@ -169,15 +197,25 @@ impl Sites {
         Self { table: RwLock::new(table), ..Self::default() }
     }
 
-    /// Re-apply everything Chromium needs to know. After the engine started.
-    pub fn apply(&self, config: &Config) {
+    /// Tell the first space everything. After the engine started.
+    pub fn apply(&'static self, config: &Arc<Config>) {
+        *self.trusted.lock().unwrap_or_else(|e| e.into_inner()) = self.known_now();
+        let config = config.clone();
+        contexts::every(move |context| self.teach(context, &config));
+    }
+
+    /// Everything a space has to know before it opens a page.
+    pub fn teach(&self, context: &RequestContext, config: &Config) {
         for (host, settings) in self.table.read().unwrap_or_else(|e| e.into_inner()).iter() {
             for (key, value) in settings {
-                push_to_chromium(host, key, Some(value));
+                tell(context, host, key, Some(value));
             }
         }
-        self.apply_global(config);
-        self.trust_changed();
+        general_rules(context, config);
+        let trusted = self.trusted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for address in &trusted {
+            set_compiler(context, Some(address), ContentSettingValues::ALLOW);
+        }
     }
 
     /// Does this host run at full speed, with every permission to ask for?
@@ -193,25 +231,28 @@ impl Sites {
     /// Tell Chromium which sites the user knows: those they said so of, those they saved a bookmark or a
     /// login for, and the well-known ones. A page can bring about none of this.
     pub fn trust_changed(&self) {
-        let (bookmarks, logins, extensions) = {
-            let db = db();
-            (db.list_bookmarks("").unwrap_or_default(), db.credentials(None).unwrap_or_default(), db.chrome_extensions().unwrap_or_default())
-        };
-        let known = bookmarks.iter().map(|b| b.url.as_str()).chain(logins.iter().map(|l| l.origin.as_str())).map(host_of);
-        let mut now = self.known_sites(known);
-        // Also one that is being installed right now.
-        let starting = crate::services::get().extensions.entries().into_iter().map(|e| e.record.id);
-        now.extend(extensions.into_iter().map(|e| e.id).chain(starting).map(|id| format!("chrome-extension://{id}/")));
+        let now = self.known_now();
         let mut told = self.trusted.lock().unwrap_or_else(|e| e.into_inner());
         let changes: Vec<(String, bool)> = told.difference(&now).map(|s| (s.clone(), false)).chain(now.difference(&told).map(|s| (s.clone(), true))).collect();
         *told = now;
         drop(told);
-        on_ui(move || {
-            let Some(context) = request_context_get_global_context() else { return };
+        contexts::every(move |context| {
             for (address, trusted) in &changes {
-                set_compiler(&context, Some(address), if *trusted { ContentSettingValues::ALLOW } else { ContentSettingValues::DEFAULT });
+                set_compiler(context, Some(address), if *trusted { ContentSettingValues::ALLOW } else { ContentSettingValues::DEFAULT });
             }
         });
+    }
+
+    fn known_now(&self) -> HashSet<String> {
+        let (bookmarks, logins) = {
+            let db = db();
+            (db.list_bookmarks("").unwrap_or_default(), db.credentials(None).unwrap_or_default())
+        };
+        let known = bookmarks.iter().map(|b| b.url.as_str()).chain(logins.iter().map(|l| l.origin.as_str())).map(host_of);
+        let mut now = self.known_sites(known);
+        // Also one that is being installed right now.
+        now.extend(crate::services::get().extensions.ids().iter().map(|id| format!("chrome-extension://{id}/")));
+        now
     }
 
     /// Addresses of the sites that may run at full speed.
@@ -226,35 +267,10 @@ impl Sites {
         sites.iter().flat_map(|site| [address_of(site), format!("http://{site}/")]).collect()
     }
 
-    pub fn apply_global(&self, config: &Config) {
-        on_ui(|| {
-            // Calls still work, but a page cannot use them to learn the computer's address at home.
-            let (Some(context), Some(value)) = (request_context_get_global_context(), value_create()) else { return };
-            value.set_string(Some(&"default_public_interface_only".into()));
-            let mut error = CefString::from("");
-            if context.set_preference(Some(&"webrtc.ip_handling_policy".into()), Some(&mut value.clone()), Some(&mut error)) != 1 {
-                eprintln!("caliburn: pages may see local addresses: {error}");
-            }
-        });
-        let compiler = if config.privacy.strict_unknown_sites { ContentSettingValues::BLOCK } else { ContentSettingValues::ALLOW };
-        on_ui(move || {
-            if let Some(context) = request_context_get_global_context() {
-                set_compiler(&context, None, compiler);
-            }
-        });
-        // 1 = block third-party cookies, 0 = allow.
-        let mode = i32::from(config.privacy.block_third_party_cookies);
-        on_ui(move || {
-            let (Some(context), Some(value)) = (request_context_get_global_context(), value_create()) else { return };
-            value.set_int(mode);
-            // CEF refuses the call (returning 0, no message) unless `error` points at a
-            // real string, so it must not be `CefString::default()`.
-            let mut error = CefString::from("");
-            let ok = context.set_preference(Some(&"profile.cookie_controls_mode".into()), Some(&mut value.clone()), Some(&mut error));
-            if ok != 1 {
-                eprintln!("caliburn: third-party cookie blocking could not be set: {error}");
-            }
-        });
+    /// The settings that count for every site changed.
+    pub fn apply_global(&self, config: &Arc<Config>) {
+        let config = config.clone();
+        contexts::every(move |context| general_rules(context, &config));
     }
 
     pub fn get(&self, host: &str, key: &str) -> Option<String> {
@@ -269,9 +285,18 @@ impl Sites {
         if let Err(err) = db().set_site_setting(host, key, value) {
             eprintln!("caliburn: a site setting was not saved: {err:#}");
         }
-        push_to_chromium(host, key, value);
+        {
+            let (host, key, value) = (host.to_string(), key.to_string(), value.map(str::to_string));
+            contexts::every(move |context| tell(context, &host, &key, value.as_deref()));
+        }
+        if let (None, Some(kind)) = (value, answered(key)) {
+            contexts::ask_again(host.to_string(), kind);
+        }
         if key == TRUST {
             self.trust_changed();
+        }
+        if key == SPACE {
+            self.staying.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, site)| site != host);
         }
     }
 
@@ -284,6 +309,37 @@ impl Sites {
                     settings.remove(key);
                 }
             }
+        }
+    }
+
+    /// The space a site always opens in.
+    pub fn space_of(&self, site: &str) -> Option<SpaceId> {
+        let space = self.get(site, SPACE)?.parse().ok()?;
+        crate::services::try_get().is_none_or(|s| s.spaces.exists(space)).then_some(space)
+    }
+
+    /// The space `url` belongs in, if it is asked for in another one: in `space`, on the page `current`.
+    /// A site that is there already stays, and so does one the user wants there after all.
+    pub fn other_space(&self, url: &str, space: SpaceId, current: &str) -> Option<SpaceId> {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return None;
+        }
+        let site = site_of(&host_of(url));
+        let other = self.space_of(&site).filter(|s| *s != space)?;
+        let here = site_of(&host_of(current)) == site || self.staying.lock().unwrap_or_else(|e| e.into_inner()).contains(&(space, site));
+        (!here).then_some(other)
+    }
+
+    /// Let the site of `url` open in `space` after all, until Caliburn is closed.
+    pub fn stay(&self, url: &str, space: SpaceId) {
+        self.staying.lock().unwrap_or_else(|e| e.into_inner()).insert((space, site_of(&host_of(url))));
+    }
+
+    /// A space was deleted, and with it in the database that sites open there.
+    pub fn forget_space(&self, space: SpaceId) {
+        let space = space.to_string();
+        for settings in self.table.write().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            settings.retain(|key, value| key != SPACE || *value != space);
         }
     }
 
@@ -393,6 +449,28 @@ mod tests {
         // Chromium reports a picture or a sound that nobody remembers having allowed: it is shown all the same.
         assert!(seen(0, true, false).camera() && seen(0, false, true).microphone() && seen(0b1000, true, true).microphone());
         assert_eq!(seen(0b1111, false, false).sentence(), "");
+    }
+
+    #[test]
+    fn a_site_opens_in_its_own_space_unless_it_is_there_already() {
+        let sites = Sites::default();
+        sites.remember("bank.test", SPACE, Some("2"));
+        let other = |url: &str, space, current: &str| sites.other_space(url, space, current);
+        for url in ["https://bank.test/", "http://bank.test/", "https://www.bank.test/pay?to=1", "https://BANK.test/"] {
+            assert_eq!(other(url, 1, "https://news.test/"), Some(2), "{url}");
+            assert_eq!(other(url, 1, ""), Some(2), "{url}");
+            assert_eq!(other(url, 2, "https://news.test/"), None, "it is where it belongs");
+        }
+        for url in ["https://news.test/", "https://bank.test.news.test/", "https://mybank.test/", "caliburn://newtab/", "about:blank", "file:///bank.test"] {
+            assert_eq!(other(url, 1, ""), None, "{url}");
+        }
+        // Its own links on a page that is open here do not lead away.
+        assert_eq!(other("https://www.bank.test/next", 1, "https://bank.test/"), None);
+        sites.stay("https://bank.test/x", 1);
+        assert_eq!(other("https://bank.test/", 1, ""), None, "the user wants it here");
+        assert_eq!(other("https://bank.test/", 3, ""), Some(2), "but only here");
+        sites.forget_space(2);
+        assert_eq!(other("https://bank.test/", 3, ""), None);
     }
 
     #[test]

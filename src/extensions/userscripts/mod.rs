@@ -25,6 +25,7 @@ use crate::cef_engine::cdp::{self, Origin};
 use crate::cef_engine::{View, ViewId};
 use crate::config::Config;
 use crate::services;
+use crate::spaces::{FIRST, SpaceId};
 use crate::storage::db::Database;
 use gm::{GmRequest, XhrPolicy};
 use store::ExtensionStore;
@@ -57,7 +58,8 @@ type Requests = HashMap<(ViewId, i64, u64), tokio::task::AbortHandle>;
 
 pub struct Userscripts {
     store: Mutex<ExtensionStore>,
-    injections: RwLock<Arc<Vec<Injection>>>,
+    /// For each space that has asked, because what a script has stored there is a part of it.
+    injections: RwLock<HashMap<SpaceId, Arc<Vec<Injection>>>>,
     menus: Mutex<HashMap<ViewId, Vec<MenuCommand>>>,
     requests: Mutex<Requests>,
     client: OnceLock<gm::Clients>,
@@ -72,10 +74,10 @@ struct Envelope {
 impl Userscripts {
     pub fn load(db: &Database, dir: PathBuf, config: &Config) -> Self {
         let store = ExtensionStore::load(db, dir);
-        let injections = store.injections(db, config.extensions.userscripts_enabled, config.extensions.userstyles_enabled);
+        let first = store.injections(db, FIRST, config.extensions.userscripts_enabled, config.extensions.userstyles_enabled);
         Self {
             store: Mutex::new(store),
-            injections: RwLock::new(Arc::new(injections)),
+            injections: RwLock::new(HashMap::from([(FIRST, Arc::new(first))])),
             menus: Mutex::default(),
             requests: Mutex::default(),
             client: OnceLock::new(),
@@ -87,17 +89,32 @@ impl Userscripts {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn injections(&self) -> Arc<Vec<Injection>> {
-        self.injections.read().unwrap_or_else(|e| e.into_inner()).clone()
+    pub fn injections(&self, space: SpaceId) -> Arc<Vec<Injection>> {
+        let known = self.injections.read().unwrap_or_else(|e| e.into_inner()).get(&space).cloned();
+        known.unwrap_or_else(|| self.rebuild_for(space, &services::get().config()))
     }
 
     /// Compile again after a change; open pages are updated by the caller.
     pub fn rebuild(&self, config: &Config) {
+        let asked: Vec<SpaceId> = self.injections.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        for space in asked {
+            self.rebuild_for(space, config);
+        }
+    }
+
+    pub fn rebuild_for(&self, space: SpaceId, config: &Config) -> Arc<Vec<Injection>> {
         let new = {
             let store = self.store();
-            store.injections(&services::db(), config.extensions.userscripts_enabled, config.extensions.userstyles_enabled)
+            store.injections(&services::db(), space, config.extensions.userscripts_enabled, config.extensions.userstyles_enabled)
         };
-        *self.injections.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
+        let new = Arc::new(new);
+        self.injections.write().unwrap_or_else(|e| e.into_inner()).insert(space, new.clone());
+        new
+    }
+
+    /// The space was deleted.
+    pub fn forget_space(&self, space: SpaceId) {
+        self.injections.write().unwrap_or_else(|e| e.into_inner()).remove(&space);
     }
 
     pub fn menu_commands(&self, view: ViewId) -> Vec<MenuCommand> {
@@ -152,14 +169,15 @@ impl Userscripts {
                 let db = services::db();
                 let added: usize = set.values().map(gm::value_size).sum();
                 if set.values().any(|v| gm::value_size(v) > gm::MAX_VALUE_BYTES)
-                    || db.extension_storage_bytes(id).unwrap_or(0).saturating_add(added) > gm::MAX_STORAGE_BYTES
+                    || db.extension_storage_bytes(id, view.space).unwrap_or(0).saturating_add(added) > gm::MAX_STORAGE_BYTES
                 {
                     return Err(("error", "The script's storage is full.".into()));
                 }
                 let set: Vec<(String, String)> = set.into_iter().map(|(k, v)| (k, v.to_string())).collect();
-                db.apply_extension_storage(id, &set, &del).map_err(|e| ("error", format!("{e:#}")))?;
+                db.apply_extension_storage(id, view.space, &set, &del).map_err(|e| ("error", format!("{e:#}")))?;
                 drop(db);
-                crate::app::on_ui_thread(|app| app.user_values_changed());
+                let space = view.space;
+                crate::app::on_ui_thread(move |app| app.user_values_changed(space));
                 Ok(json!({ "ok": true }))
             }
             GmRequest::Xhr(request) => {
@@ -207,7 +225,7 @@ impl Userscripts {
                     return Err(("error", "Only web addresses can be opened.".into()));
                 }
                 let opener = view.id;
-                crate::app::on_view(opener, move |app| app.open_tab_from(opener, &url, true));
+                crate::app::on_view(opener, move |app| app.script_opens(opener, &url));
                 Ok(json!({ "ok": true }))
             }
             GmRequest::Menu { id: command, caption } => {

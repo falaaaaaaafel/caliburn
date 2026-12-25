@@ -5,6 +5,7 @@
 use rusqlite::params;
 
 use super::db::{Database, now};
+use crate::spaces::SpaceId;
 use anyhow::Result;
 
 pub(super) const SCHEMA: &str = r#"
@@ -25,12 +26,16 @@ CREATE TABLE IF NOT EXISTS extensions (
     installed_at  INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL
 );
+"#;
 
+/// What a script has stored in each space.
+pub(super) const VALUES: &str = r#"
 CREATE TABLE IF NOT EXISTS extension_values (
     ext_id     INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+    space      INTEGER NOT NULL DEFAULT 1,
     key        TEXT    NOT NULL,
     value_json TEXT    NOT NULL,
-    PRIMARY KEY (ext_id, key)
+    PRIMARY KEY (ext_id, space, key)
 );
 "#;
 
@@ -135,43 +140,51 @@ impl Database {
 
     // ---------------- GM storage ----------------
 
-    /// Every stored `(key, JSON value)` of one script.
-    pub fn extension_values(&self, id: i64) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare_cached("SELECT key, value_json FROM extension_values WHERE ext_id = ?1 ORDER BY key")?;
-        let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    /// Every `(key, JSON value)` that one script has stored in a space.
+    pub fn extension_values(&self, id: i64, space: SpaceId) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT key, value_json FROM extension_values WHERE ext_id = ?1 AND space = ?2 ORDER BY key")?;
+        let rows = stmt.query_map(params![id, space], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Bytes used by one script's storage (keys + JSON values).
-    pub fn extension_storage_bytes(&self, id: i64) -> Result<usize> {
+    /// How many values one script has stored in all spaces.
+    pub fn count_extension_values(&self, id: i64) -> Result<usize> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM extension_values WHERE ext_id = ?1", params![id], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// Bytes used by one script's storage in a space (keys + JSON values).
+    pub fn extension_storage_bytes(&self, id: i64, space: SpaceId) -> Result<usize> {
         let n: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(length(CAST(key AS BLOB)) + length(CAST(value_json AS BLOB))), 0) FROM extension_values WHERE ext_id = ?1",
-            params![id],
+            "SELECT COALESCE(SUM(length(CAST(key AS BLOB)) + length(CAST(value_json AS BLOB))), 0)
+             FROM extension_values WHERE ext_id = ?1 AND space = ?2",
+            params![id, space],
             |r| r.get(0),
         )?;
         Ok(n.max(0) as usize)
     }
 
     /// Apply a batch of `GM_setValue` / `GM_deleteValue` atomically.
-    pub fn apply_extension_storage(&self, id: i64, set: &[(String, String)], delete: &[String]) -> Result<()> {
+    pub fn apply_extension_storage(&self, id: i64, space: SpaceId, set: &[(String, String)], delete: &[String]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut put = tx.prepare_cached(
-                "INSERT INTO extension_values (ext_id, key, value_json) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(ext_id, key) DO UPDATE SET value_json = excluded.value_json",
+                "INSERT INTO extension_values (ext_id, space, key, value_json) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(ext_id, space, key) DO UPDATE SET value_json = excluded.value_json",
             )?;
             for (key, value) in set {
-                put.execute(params![id, key, value])?;
+                put.execute(params![id, space, key, value])?;
             }
-            let mut del = tx.prepare_cached("DELETE FROM extension_values WHERE ext_id = ?1 AND key = ?2")?;
+            let mut del = tx.prepare_cached("DELETE FROM extension_values WHERE ext_id = ?1 AND space = ?2 AND key = ?3")?;
             for key in delete {
-                del.execute(params![id, key])?;
+                del.execute(params![id, space, key])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
+    /// In every space.
     pub fn clear_extension_values(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM extension_values WHERE ext_id = ?1", params![id])?;
         Ok(())
@@ -181,6 +194,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spaces::FIRST;
 
     fn record(name: &str) -> ExtensionRecord {
         ExtensionRecord {
@@ -214,16 +228,16 @@ mod tests {
         let again = db.list_extensions().unwrap().remove(0);
         assert_eq!((again.version.as_str(), again.settings_json.as_str()), ("2.0", r#"{"user_matches":["x.test"]}"#));
 
-        db.apply_extension_storage(a, &[("k".into(), "1".into()), ("j".into(), "\"v\"".into())], &[]).unwrap();
-        db.apply_extension_storage(a, &[("k".into(), "2".into())], &["j".into()]).unwrap();
-        assert_eq!(db.extension_values(a).unwrap(), vec![("k".to_string(), "2".to_string())]);
-        assert_eq!(db.extension_storage_bytes(a).unwrap(), 2);
-        db.apply_extension_storage(b, &[("z".into(), "0".into())], &[]).unwrap();
+        db.apply_extension_storage(a, FIRST, &[("k".into(), "1".into()), ("j".into(), "\"v\"".into())], &[]).unwrap();
+        db.apply_extension_storage(a, FIRST, &[("k".into(), "2".into())], &["j".into()]).unwrap();
+        assert_eq!(db.extension_values(a, FIRST).unwrap(), vec![("k".to_string(), "2".to_string())]);
+        assert_eq!(db.extension_storage_bytes(a, FIRST).unwrap(), 2);
+        db.apply_extension_storage(b, FIRST, &[("z".into(), "0".into())], &[]).unwrap();
 
         db.delete_extension(a).unwrap();
-        assert!(db.extension_values(a).unwrap().is_empty(), "values are deleted with their script");
-        assert_eq!(db.extension_values(b).unwrap().len(), 1, "other scripts keep theirs");
+        assert!(db.extension_values(a, FIRST).unwrap().is_empty(), "values are deleted with their script");
+        assert_eq!(db.extension_values(b, FIRST).unwrap().len(), 1, "other scripts keep theirs");
         db.clear_extension_values(b).unwrap();
-        assert!(db.extension_values(b).unwrap().is_empty());
+        assert!(db.extension_values(b, FIRST).unwrap().is_empty());
     }
 }

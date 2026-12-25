@@ -78,7 +78,18 @@ jobs:
       - name: Attack Caliburn
         run: |
           echo "127.0.0.1 stranger.example tracker.example plain.example impostor.example paypa1.example" | sudo tee -a /etc/hosts
-          tests/attacks/run.py target/release/caliburn --json attacks.json --screenshots shots/attacks
+          tests/attacks/run.py target/release/caliburn --json attacks.json --screenshots shots/attacks & first=$!
+          tests/attacks/run.py target/release/caliburn --space --json attacks-space.json --screenshots shots/attacks-space > second.txt 2>&1 & second=$!
+          wait $first || failed=1
+          wait $second || failed=1
+          cat second.txt
+          exit ${failed:-0}
+
+      - name: Look over the wall between spaces
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          tests/spaces/run.py target/release/caliburn --json spaces.json --screenshots shots/spaces
+          tests/spaces/places.py target/release/caliburn --json places.json --screenshots shots/places
 
       # Tells something even if an attack got through.
       - name: Fit into 2 GB
@@ -87,13 +98,13 @@ jobs:
           sudo loginctl enable-linger "$USER"
           export XDG_RUNTIME_DIR=/run/user/$UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus
           tests/memory/run.py target/release/caliburn --json memory.json --screenshots shots/memory
+          tests/memory/run.py target/release/caliburn --spaces --json memory-spaces.json --screenshots shots/memory-spaces
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: results
           path: |
-            attacks.json
-            memory.json
+            *.json
             shots
           retention-days: 14

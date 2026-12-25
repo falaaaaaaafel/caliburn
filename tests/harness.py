@@ -1,11 +1,13 @@
 """A real Caliburn on a profile, a screen and a session bus of its own, for the tests in this folder."""
 
+import hashlib
 import http.server
 import os
 import pathlib
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -62,6 +64,33 @@ class Caliburn:
         self.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, env=self.environment, text=True)
         self.environment["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
 
+    def prepare(self, spaces, front=1, more=""):
+        """A profile with these spaces, given as {number: name}, and the one numbered `front` in front.
+        `more` is SQL. Returns its folder."""
+        folder = self.data / "caliburn/default"
+        folder.mkdir(parents=True, mode=0o700)
+        with sqlite3.connect(folder / "caliburn.db") as db:
+            db.executescript(f"""
+                CREATE TABLE spaces (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0,
+                    symbol INTEGER NOT NULL DEFAULT 0, extensions INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO settings (key, value) VALUES ('space', '{front}');
+            """)
+            db.executemany("INSERT INTO spaces (id, name, color, symbol) VALUES (?1, ?2, ?1 - 1, ?1 - 1)", spaces.items())
+            db.executescript(more)
+        return folder
+
+    @staticmethod
+    def extension(folder):
+        """SQL for `prepare`: the extension in this folder is installed."""
+        # Chromium names an unpacked extension after its folder.
+        name = "".join(chr(ord("a") + int(digit, 16)) for digit in hashlib.sha256(str(folder).encode()).hexdigest()[:32])
+        return f"""
+            CREATE TABLE chrome_extensions (id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                dir TEXT NOT NULL, source TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, pinned INTEGER NOT NULL DEFAULT 1, installed_at INTEGER NOT NULL);
+            INSERT INTO chrome_extensions (id, name, version, dir, source, installed_at) VALUES ('{name}', 'Test', '1.0', '{folder}', 'unpacked', 1);
+        """
+
     def start(self, url):
         self.browser = subprocess.Popen([*self.wrapper, self.program, url], env=self.environment, stdout=self.log, stderr=self.log, start_new_session=True)
 
@@ -69,9 +98,13 @@ class Caliburn:
         """Open an address in the running browser."""
         subprocess.run([self.program, url], env=self.environment, stdout=self.log, stderr=self.log, timeout=20)
 
-    def click(self, x, y):
+    def click(self, x, y, button=1):
         """Click into the window, which fills a screen of its own."""
-        subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], env=self.environment, check=True)
+        subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", str(button)], env=self.environment, check=True)
+
+    def type(self, text):
+        """Type into whatever has the keyboard since the last key."""
+        subprocess.run(["xdotool", "type", "--delay", "15", text], env=self.environment, check=True)
 
     def press(self, key, times=1, every=0):
         """Press a key in the window under the pointer; `every` is in seconds."""

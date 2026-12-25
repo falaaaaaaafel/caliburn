@@ -3,6 +3,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::grid::{ItemId, Pages, Span};
+use crate::config::{Appearance, NEWTAB_DIM_DEFAULT, NewTabTheme, clamp_dim};
+use crate::spaces::{FIRST, SpaceId, own_key};
 use crate::storage::db::Database;
 use crate::storage::topsites_db::site_host;
 
@@ -201,6 +203,35 @@ pub struct Day {
     pub rounds: u32,
 }
 
+/// What is behind the icons. The settings have that of the first space, where it was before there were
+/// others; the home screen of every other space has its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub theme: NewTabTheme,
+    /// Caliburn's own copy of the chosen picture, by its name in the profile's folder.
+    pub picture: Option<String>,
+    pub dim: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { theme: NewTabTheme::default(), picture: None, dim: NEWTAB_DIM_DEFAULT }
+    }
+}
+
+impl Look {
+    pub fn of(settings: &Appearance) -> Self {
+        Self { theme: settings.newtab_theme, picture: settings.newtab_wallpaper_path.clone(), dim: settings.newtab_wallpaper_dim }
+    }
+
+    pub fn put(self, settings: &mut Appearance) {
+        settings.newtab_theme = self.theme;
+        settings.newtab_wallpaper_path = self.picture;
+        settings.newtab_wallpaper_dim = self.dim;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Home {
@@ -209,6 +240,7 @@ pub struct Home {
     /// Those of the wide clock, with commas between them; empty stands for the usual ones.
     pub cities: String,
     pub day: Day,
+    pub look: Look,
     #[serde(skip)]
     last_id: ItemId,
 }
@@ -222,14 +254,14 @@ fn cut(text: &mut String, most: usize) {
 impl Home {
     /// The stored one, or one made from the shortcuts of the old New Tab page. After an error there may be
     /// one that this did not see: do not save another in its place.
-    pub fn load(db: &Database) -> anyhow::Result<Self> {
-        let first = || Self { pages: first_pages(first_sites(db)), ..Self::default() };
-        let mut home = match db.setting(KEY)? {
+    pub fn load(db: &Database, space: SpaceId) -> anyhow::Result<Self> {
+        let first = || Self { pages: if space == FIRST { first_pages(first_sites(db)) } else { pages_of_a_space() }, ..Self::default() };
+        let mut home = match db.setting(&own_key(KEY, space))? {
             None => first(),
             Some(json) => {
                 let read = serde_json::from_str::<Self>(&json);
                 if read.as_ref().map_or(true, |home| home.items().any(|item| item.kind == Kind::Unknown)) {
-                    db.set_setting(KEPT, &json)?;
+                    db.set_setting(&own_key(KEPT, space), &json)?;
                 }
                 read.unwrap_or_else(|err| {
                     eprintln!("caliburn: the home screen cannot be read and starts anew; the old one is kept as {KEPT}: {err}");
@@ -241,12 +273,15 @@ impl Home {
         Ok(home)
     }
 
-    pub fn save(&self, db: &Database) -> anyhow::Result<()> {
-        db.set_setting(KEY, &serde_json::to_string(self)?)
+    pub fn save(&self, db: &Database, space: SpaceId) -> anyhow::Result<()> {
+        db.set_setting(&own_key(KEY, space), &serde_json::to_string(self)?)
     }
 
     /// Only what can be shown, with a number for each thing.
     fn tidy(&mut self) {
+        self.look.dim = clamp_dim(self.look.dim);
+        // Only a file that was put there for this.
+        self.look.picture.take_if(|name| !name.starts_with("wallpaper-") || name.contains(['/', '\\']));
         let mut room = MOST_ITEMS;
         for page in &mut self.pages {
             page.retain(|item| item.kind != Kind::Unknown && (item.kind != Kind::Site || site_host(&item.url).is_some()));
@@ -392,7 +427,7 @@ fn first_sites(db: &Database) -> Vec<Item> {
     const ENOUGH: usize = 8;
     let mut hosts: Vec<String> = db.hidden_hosts().unwrap_or_default();
     let mut often = Vec::new();
-    for site in db.shortcut_candidates(200).unwrap_or_default() {
+    for site in db.shortcut_candidates(FIRST, 200).unwrap_or_default() {
         if let Some(host) = site_host(&site.url).filter(|host| !hosts.contains(host))
             && let Ok(url) = url::Url::parse(&site.url)
         {
@@ -433,6 +468,18 @@ fn first_pages(sites: Vec<Item>) -> Vec<Vec<Item>> {
     vec![page]
 }
 
+/// The home screen of a new space. It knows nothing of the other ones: its sites come with its history.
+fn pages_of_a_space() -> Vec<Vec<Item>> {
+    vec![vec![
+        Item::widget(Kind::Clock, Size::Small),
+        Item::widget(Kind::Calendar, Size::Small),
+        Item::widget(Kind::Tasks, Size::Medium),
+        Item::widget(Kind::Suggested, Size::Medium),
+        Item::widget(Kind::Notes, Size::Small),
+        Item::widget(Kind::Focus, Size::Small),
+    ]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,12 +492,12 @@ mod tests {
     fn sites_that_are_known_take_the_place_of_the_examples() {
         let db = Database::open_in_memory().unwrap();
         db.seed_default_pins().unwrap();
-        db.record_visit("https://first.test/a", "").unwrap();
+        db.record_visit(FIRST, "https://first.test/a", "").unwrap();
         let sites = |db: &Database| first_sites(db).iter().map(|item| item.url.clone()).collect::<Vec<_>>();
         assert!(sites(&db).iter().any(|url| url.contains("wikipedia")) && !sites(&db).iter().any(|url| url.contains("first.test")));
         for n in 0..12 {
-            db.record_visit(&format!("https://site{n}.test/page"), "").unwrap();
-            db.record_visit(&format!("https://site{n}.test/another"), "").unwrap();
+            db.record_visit(FIRST, &format!("https://site{n}.test/page"), "").unwrap();
+            db.record_visit(FIRST, &format!("https://site{n}.test/another"), "").unwrap();
         }
         let known = sites(&db);
         assert_eq!(known.len(), 8);
@@ -461,7 +508,7 @@ mod tests {
     fn a_new_profile_starts_with_widgets_and_the_shortcuts() {
         let db = Database::open_in_memory().unwrap();
         db.seed_default_pins().unwrap();
-        let home = Home::load(&db).unwrap();
+        let home = Home::load(&db, FIRST).unwrap();
         let has = |kind| home.items().any(|item| item.kind == kind);
         assert!(has(Kind::Clock) && has(Kind::Weather) && has(Kind::Music));
         let sites = home.items().filter(|item| item.kind == Kind::Site).count();
@@ -474,18 +521,18 @@ mod tests {
     #[test]
     fn it_is_stored_and_read_again() {
         let db = Database::open_in_memory().unwrap();
-        let mut home = Home::load(&db).unwrap();
+        let mut home = Home::load(&db, FIRST).unwrap();
         home.pages = vec![vec![Item::site("https://a.test/", "A")], vec![Item { text: "milk".into(), ..Item::widget(Kind::Notes, Size::Large) }]];
         assert!(home.add_task(" write  ") && !home.add_task("   "));
-        home.save(&db).unwrap();
-        let again = Home::load(&db).unwrap();
+        home.save(&db, FIRST).unwrap();
+        let again = Home::load(&db, FIRST).unwrap();
         assert_eq!(again.pages[1][0].text, "milk");
         assert_eq!((again.pages[0][0].label().as_str(), again.tasks[0].text.as_str()), ("A", "write"));
         assert_eq!(ids(&again), [[1], [2]]);
         // An empty home screen is a choice, too.
         home.pages.clear();
-        home.save(&db).unwrap();
-        assert_eq!(Home::load(&db).unwrap().items().count(), 0);
+        home.save(&db, FIRST).unwrap();
+        assert_eq!(Home::load(&db, FIRST).unwrap().items().count(), 0);
     }
 
     #[test]
@@ -494,11 +541,11 @@ mod tests {
         let json = r#"{"pages": [[{"kind": "site", "url": "javascript:alert(1)"}, {"kind": "teleport", "size": "small"},
             {"kind": "site", "url": "https://ok.test/", "size": "large"}, {"kind": "clock", "size": "large"}], []], "more": 1}"#;
         db.set_setting(KEY, json).unwrap();
-        let home = Home::load(&db).unwrap();
+        let home = Home::load(&db, FIRST).unwrap();
         let kinds: Vec<_> = home.items().map(|item| (item.kind, item.size)).collect();
         assert_eq!(kinds, [(Kind::Site, Size::Icon), (Kind::Clock, Size::Small)]);
         db.set_setting(KEY, "{").unwrap();
-        assert!(Home::load(&db).unwrap().items().count() > 0, "a broken one starts anew");
+        assert!(Home::load(&db, FIRST).unwrap().items().count() > 0, "a broken one starts anew");
         assert_eq!(db.setting(KEPT).unwrap().as_deref(), Some("{"), "and is kept");
     }
 
@@ -507,13 +554,13 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let json = r#"{"pages": [[{"kind": "notes", "size": "huge", "text": "Milk"}, {"kind": "notes", "size": 7, "text": "Eggs"}]], "tasks": [{"text": "Post"}]}"#;
         db.set_setting(KEY, json).unwrap();
-        let home = Home::load(&db).unwrap();
+        let home = Home::load(&db, FIRST).unwrap();
         assert_eq!(home.items().map(|item| (item.text.as_str(), item.size)).collect::<Vec<_>>(), [("Milk", Size::Small), ("Eggs", Size::Small)]);
         assert_eq!((home.tasks.len(), db.setting(KEPT).unwrap()), (1, None));
         // A kind that nobody knows here cannot be shown. It is not lost either.
         let json = r#"{"pages": [[{"kind": "teleport", "text": "Mars"}]]}"#;
         db.set_setting(KEY, json).unwrap();
-        assert_eq!(Home::load(&db).unwrap().items().count(), 0);
+        assert_eq!(Home::load(&db, FIRST).unwrap().items().count(), 0);
         assert_eq!(db.setting(KEPT).unwrap().as_deref(), Some(json));
     }
 

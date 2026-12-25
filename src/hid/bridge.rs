@@ -107,7 +107,7 @@ impl Caller {
     /// The chooser's answer; an empty list is "cancelled", as in Chromium.
     pub fn chosen(&self, interfaces: &[Interface]) {
         for i in interfaces {
-            if let Err(err) = db().grant_hid(&self.site, i.vendor_id, i.product_id, &i.name) {
+            if let Err(err) = db().grant_hid(self.view.space, &self.site, i.vendor_id, i.product_id, &i.name) {
                 eprintln!("caliburn: the device permission was not saved: {err:#}");
             }
         }
@@ -206,8 +206,9 @@ pub fn received(view: &View, origin: Origin, site: String, payload: &str) {
     }
 }
 
-fn granted(site: &str, interfaces: Vec<Interface>) -> Vec<Interface> {
-    let grants = db().hid_grants(site).unwrap_or_default();
+/// Those that this site may use, in the space of its page.
+fn granted(caller: &Caller, interfaces: Vec<Interface>) -> Vec<Interface> {
+    let grants = db().hid_grants(caller.view.space, &caller.site).unwrap_or_default();
     interfaces
         .into_iter()
         .filter(|i| i.descriptor.usable() && grants.iter().any(|g| (g.vendor_id, g.product_id) == (i.vendor_id, i.product_id)))
@@ -216,7 +217,7 @@ fn granted(site: &str, interfaces: Vec<Interface>) -> Vec<Interface> {
 
 /// The interface a request names, if this site may use it.
 fn permitted(caller: &Caller, key: &str) -> Option<Interface> {
-    granted(&caller.site, super::enumerate()).into_iter().find(|i| i.key == key)
+    granted(caller, super::enumerate()).into_iter().find(|i| i.key == key)
 }
 
 fn handle(caller: Caller, request: Request) {
@@ -225,7 +226,7 @@ fn handle(caller: Caller, request: Request) {
     match request {
         Request::GetDevices => {
             services.runtime.spawn_blocking(move || {
-                let devices: Vec<Value> = granted(&caller.site, super::enumerate()).iter().map(info).collect();
+                let devices: Vec<Value> = granted(&caller, super::enumerate()).iter().map(info).collect();
                 caller.resolve(json!({ "devices": devices }));
             });
         }
@@ -258,7 +259,7 @@ fn handle(caller: Caller, request: Request) {
         Request::Forget { key } => {
             services.runtime.spawn_blocking(move || {
                 if let Some(i) = permitted(&caller, &key)
-                    && let Err(err) = db().revoke_hid(&caller.site, i.vendor_id, i.product_id)
+                    && let Err(err) = db().revoke_hid(caller.view.space, &caller.site, i.vendor_id, i.product_id)
                 {
                     eprintln!("caliburn: the device permission was not removed: {err:#}");
                 }

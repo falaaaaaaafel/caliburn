@@ -13,6 +13,8 @@ use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::spaces::{FIRST, SpaceId};
+
 pub const PREFIX: &str = "caliburn-app-";
 pub const ICON_SIZE: u32 = 256;
 pub const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
@@ -24,6 +26,8 @@ pub struct WebApp {
     pub name: String,
     pub url: String,
     pub profile: String,
+    /// Whose logins it uses.
+    pub space: SpaceId,
 }
 
 /// An address an app window may be started with.
@@ -35,14 +39,16 @@ pub fn app_url(url: &str) -> Result<String> {
     Ok(parsed.into())
 }
 
-/// The same site in the same profile is the same app; another profile another one.
-pub fn app_id(url: &str, profile: &str) -> String {
+/// The same site in the same profile and space is the same app; another profile another one.
+pub fn app_id(url: &str, profile: &str, space: SpaceId) -> String {
     let host: String = crate::services::host_of(url)
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .take(40)
         .collect();
-    let digest = Sha256::digest(format!("{url}\0{profile}").as_bytes());
+    // As it was before there were others.
+    let place = if space == FIRST { profile.to_string() } else { format!("{profile}\0{space}") };
+    let digest = Sha256::digest(format!("{url}\0{place}").as_bytes());
     let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
     format!("{PREFIX}{}-{hash}", host.trim_matches('-'))
 }
@@ -87,13 +93,15 @@ fn unvalue(text: &str) -> String {
 fn entry_text(exec: &Path, app: &WebApp) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={name}\nComment={comment}\n\
-         Exec={exe} {url} {profile}\nIcon={id}\nTerminal=false\nStartupNotify=true\nStartupWMClass={id}\n\
-         Categories=Network;\nX-Caliburn-URL={app_url}\nX-Caliburn-Profile={raw_profile}\n",
+         Exec={exe} {url} {profile}{space}\nIcon={id}\nTerminal=false\nStartupNotify=true\nStartupWMClass={id}\n\
+         Categories=Network;\nX-Caliburn-URL={app_url}\nX-Caliburn-Profile={raw_profile}\n{raw_space}",
         name = value(&app.name),
         comment = value(&format!("{} (Caliburn web app)", crate::services::host_of(&app.url))),
         exe = exec_argument(&exec.to_string_lossy()),
         url = exec_argument(&format!("--app={}", app.url)),
         profile = exec_argument(&format!("--profile={}", app.profile)),
+        space = if app.space == FIRST { String::new() } else { format!(" --space={}", app.space) },
+        raw_space = if app.space == FIRST { String::new() } else { format!("X-Caliburn-Space={}\n", app.space) },
         id = app.id,
         app_url = value(&app.url),
         raw_profile = value(&app.profile),
@@ -122,7 +130,8 @@ pub fn install(data: &Path, exec: &Path, app: &WebApp, icon: &[u8]) -> Result<()
 
 fn parse_entry(id: &str, text: &str) -> Option<WebApp> {
     let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(unvalue);
-    Some(WebApp { id: id.to_string(), name: field("Name")?, url: field("X-Caliburn-URL")?, profile: field("X-Caliburn-Profile")? })
+    let space = field("X-Caliburn-Space").and_then(|s| s.parse().ok()).unwrap_or(FIRST);
+    Some(WebApp { id: id.to_string(), name: field("Name")?, url: field("X-Caliburn-URL")?, profile: field("X-Caliburn-Profile")?, space })
 }
 
 /// The installed apps, by name.
@@ -244,14 +253,15 @@ mod tests {
 
     fn app() -> WebApp {
         let url = "https://hub.atk.pro/".to_string();
-        WebApp { id: app_id(&url, "default"), name: "ATK Hub".into(), url, profile: "default".into() }
+        WebApp { id: app_id(&url, "default", FIRST), name: "ATK Hub".into(), url, profile: "default".into(), space: FIRST }
     }
 
     #[test]
-    fn ids_are_stable_and_differ_per_profile() {
-        let a = app_id("https://hub.atk.pro/", "default");
-        assert_eq!(a, app_id("https://hub.atk.pro/", "default"));
-        assert_ne!(a, app_id("https://hub.atk.pro/", "work"));
+    fn ids_are_stable_and_differ_per_profile_and_space() {
+        let a = app_id("https://hub.atk.pro/", "default", FIRST);
+        assert_eq!(a, app_id("https://hub.atk.pro/", "default", FIRST));
+        assert_ne!(a, app_id("https://hub.atk.pro/", "work", FIRST));
+        assert_ne!(a, app_id("https://hub.atk.pro/", "default", 2));
         assert!(a.starts_with("caliburn-app-hub-atk-pro-") && valid_id(&a));
         assert!(!valid_id("caliburn") && !valid_id("caliburn-app-../x") && !valid_id("caliburn-app-"));
     }
@@ -270,6 +280,13 @@ mod tests {
         let image = image::load_from_memory(&std::fs::read(&icon).unwrap()).unwrap();
         assert_eq!((image.width(), image.height()), (256, 256));
         assert_eq!(list(dir.path()), std::slice::from_ref(&app));
+        // The one of another space stands next to it and says where it belongs.
+        let other = WebApp { id: app_id(&app.url, "default", 3), space: 3, ..app.clone() };
+        install(dir.path(), Path::new("/p"), &other, &[]).unwrap();
+        let entry = std::fs::read_to_string(entry_path(dir.path(), &other.id)).unwrap();
+        assert!(entry.contains("\"--profile=default\" --space=3\n"), "{entry}");
+        assert!(list(dir.path()).contains(&other) && list(dir.path()).contains(&app));
+        uninstall(dir.path(), &other.id).unwrap();
 
         uninstall(dir.path(), &app.id).unwrap();
         assert!(!icon.exists() && list(dir.path()).is_empty());

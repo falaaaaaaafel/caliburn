@@ -17,10 +17,13 @@ use super::segmented::{self, Access, Command, Engine, MIN_SIZE, Meta, Outcome, P
 use super::{Downloads, Row, ask_where, file_name, free_path, lock};
 use crate::cef_engine::{EngineEvent, cookies, emit};
 use crate::services;
+use crate::spaces::SpaceId;
 use crate::storage::db::DownloadState;
 
 /// What Chromium asks to have decided.
 pub(super) struct Offer {
+    /// Whose logins it may take along.
+    pub space: SpaceId,
     /// CEF's download id.
     pub id: u32,
     /// After redirects.
@@ -222,10 +225,12 @@ fn user_agent() -> String {
     })
 }
 
-async fn access(urls: &[&str]) -> Access {
+/// `space` is none if the one the download came from is gone, and its logins with it.
+async fn access(space: Option<SpaceId>, urls: &[&str]) -> Access {
     let mut access = Access { user_agent: user_agent(), cookies: Vec::new() };
+    let Some(space) = space else { return access };
     for url in urls {
-        if let Some(cookie) = cookies::header_for(url).await {
+        if let Some(cookie) = cookies::header_for(space, url).await {
             access.cookies.push((url.to_string(), cookie));
         }
     }
@@ -260,7 +265,7 @@ impl Downloads {
         let referer = self.native.referer(&first, page);
         lock(&self.native.handoff).deciding.insert(offer.id);
         services::get().runtime.spawn(async move {
-            let access = access(&[&first, &offer.url]).await;
+            let access = access(Some(offer.space), &[&first, &offer.url]).await;
             let probe = tokio::time::timeout(Duration::from_secs(8), self.native.engine.probe(&offer.url, &referer, &access)).await;
             let probe = probe
                 .ok()
@@ -307,7 +312,7 @@ impl Downloads {
         }
         let meta = Meta::new(url, referer, overwrite, probe, config.downloads.segments, self.native.engine.tuning.min_segment);
         segmented::reserve(&target, &meta).context("the partial file cannot be created")?;
-        let record = services::db().insert_download(&file_name(&target), url, &target, probe.total);
+        let record = services::db().insert_download(offer.space, &file_name(&target), url, &target, probe.total);
         if record.is_err() {
             segmented::discard(&target);
         }
@@ -334,7 +339,10 @@ impl Downloads {
         services::get().runtime.spawn(async move {
             let access = match known {
                 Some(access) => access,
-                None => access(&[&meta.url, &meta.resolved]).await,
+                None => {
+                    let space = services::db().space_of_download(record).ok().flatten();
+                    access(space, &[&meta.url, &meta.resolved]).await
+                }
             };
             loop {
                 let outcome = self.native.engine.run(&target, &access, &stats, &mut commands, free_sibling, &changed).await;
@@ -479,7 +487,7 @@ mod tests {
     #[test]
     fn only_large_plain_web_downloads_are_probed() {
         let native = Native::new(3);
-        let offer = |url: &str, total| Offer { id: 1, url: url.into(), original_url: url.into(), total, name: String::new() };
+        let offer = |url: &str, total| Offer { space: 1, id: 1, url: url.into(), original_url: url.into(), total, name: String::new() };
         assert!(native.wants(&offer("https://a.test/f", MIN_SIZE)));
         assert!(native.wants(&offer("https://a.test/f", 0)), "an unknown size is asked for");
         assert!(!native.wants(&offer("https://a.test/f", MIN_SIZE - 1)));

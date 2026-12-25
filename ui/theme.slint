@@ -466,6 +466,8 @@ export component DialogKeys inherits FocusScope {
     callback moved();
     callback pressed();
     callback cancelled();
+    // An arrow key to the left, -1, or to the right, 1. Says whether that meant something.
+    callback arrow(int) -> bool;
     private property <bool> back;
 
     capture-key-pressed(e) => {
@@ -480,6 +482,8 @@ export component DialogKeys inherits FocusScope {
     }
     key-pressed(e) => {
         if (e.text == Key.Return || e.text == " ") { root.pressed(); return accept; }
+        if (e.text == Key.LeftArrow && root.arrow(-1)) { return accept; }
+        if (e.text == Key.RightArrow && root.arrow(1)) { return accept; }
         reject
     }
 }
