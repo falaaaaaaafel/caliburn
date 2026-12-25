@@ -60,8 +60,18 @@ class Caliburn:
             read, write = os.pipe()
             self.screen = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1366x768x24"], pass_fds=[write], stderr=subprocess.DEVNULL)
             self.environment["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
-        # Everything on one bus, so that a second start finds the first.
-        self.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, env=self.environment, text=True)
+        # Everything on one bus, so that a second start finds the first. It starts no programs of this
+        # computer: with an empty home its keyring asks for a new password, and no page loads until then.
+        settings = self.work / "bus.conf"
+        settings.write_text(f"""
+            <busconfig>
+              <type>session</type>
+              <listen>unix:path={self.work}/bus</listen>
+              <auth>EXTERNAL</auth>
+              <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+            </busconfig>
+        """)
+        self.bus = subprocess.Popen(["dbus-daemon", f"--config-file={settings}", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, env=self.environment, text=True)
         self.environment["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
 
     def prepare(self, spaces, front=1, more=""):

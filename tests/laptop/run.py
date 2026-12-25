@@ -161,6 +161,7 @@ def main():
         time.sleep(3)
         stop()
         start(page, "laptop", "second start", *more)
+        wayland.fill(caliburn.processes)
         time.sleep(4)
         place = window()
         tell("window", f"{place['size'][0]}x{place['size'][1]}")

@@ -161,5 +161,13 @@ def windows():
     return found
 
 
+def fill(mine):
+    """Give our window the room of the whole screen, as most people have it; it ends with the window."""
+    if "HYPRLAND_INSTANCE_SIGNATURE" in os.environ and (front := focused()) and front["pid"] in mine():
+        said = subprocess.run(["hyprctl", "dispatch", "fullscreen", "1"], capture_output=True, text=True).stdout.strip()
+        if said != "ok":
+            print(f"the window keeps its size: {said}", flush=True)
+
+
 def focused():
     return next((window for window in windows() if window["focused"]), None)
