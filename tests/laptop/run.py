@@ -65,21 +65,34 @@ def main():
         mine = caliburn.processes()
         return next((w for w in wayland.windows() if w["pid"] in mine), None)
 
-    def start(address, name, what):
-        with_page = lambda: seen(name, "ready", began)
+    def start(address, name, what, *options):
+        """True if the page has shown itself. If not, everything that may tell why."""
         began = time.time()
-        caliburn.start(address)
-        if not wait(window, 30):
-            sys.exit(f"no window\n{caliburn.last_words()}")
-        opened = time.time() - began
-        if not wait(with_page, 30):
-            sys.exit(f"the page never reported\n{caliburn.last_words()}")
-        tell(f"{what}: window after s", round(opened, 2))
-        tell(f"{what}: page ready after s", round(with_page()["time"] - began, 2))
+        reached = lambda step: (found := seen(name, step, began)) and round(found["time"] - began, 2)
+        caliburn.start(address, *options)
+        if wait(window, 20):
+            tell(f"{what}: window after s", round(time.time() - began, 2))
+        if window() and wait(lambda: reached("ready"), 20):
+            tell(f"{what}: page ready after s", reached("ready"))
+            return True
+        tell(f"{what}: FAILED", {"window": window(), "page read": reached("read"), "loaded": reached("loaded"), "shown": reached("ready")})
+        tell("windows here", wayland.windows())
+        shot(f"failed-{what.replace(' ', '-')}", window())
+        for pid, (line, status) in caliburn.processes().items():
+            kind = re.search(r"--type=\S+( --utility-sub-type=\S+)?", line)
+            print(f"  {pid} {kind[0] if kind else line[:120]} {re.search(r'State:.*', status)[0]}")
+        said = [line for line in log().splitlines() if not line.startswith("frame ")]
+        print("\n".join(["  what it said:", *(f"  {line[:400]}" for line in said[-60:])]), flush=True)
+        return False
 
     def stop():
         caliburn.browser.terminate()
-        caliburn.browser.wait(15)
+        try:
+            caliburn.browser.wait(10)
+        except subprocess.TimeoutExpired:
+            tell("does not end when it is asked to", True)
+            caliburn.browser.kill()
+            caliburn.browser.wait(5)
 
     def log():
         return (caliburn.work / "caliburn.log").read_text(errors="replace")
@@ -101,8 +114,9 @@ def main():
             "to draw one ms": round(statistics.mean(took for took, _ in drawn), 1),
         })
 
-    def shot(name):
-        if options.screenshots and shutil.which("grim") and (place := wayland.focused()) and place["pid"] in caliburn.processes():
+    def shot(name, place=None):
+        place = place or wayland.focused()
+        if options.screenshots and shutil.which("grim") and place and place["pid"] in caliburn.processes():
             options.screenshots.mkdir(parents=True, exist_ok=True)
             (x, y), (width, height) = place["at"], place["size"]
             subprocess.run(["grim", "-g", f"{x},{y} {width}x{height}", options.screenshots / f"{name}.png"])
@@ -137,10 +151,16 @@ def main():
 
     page = f"http://localhost:{port}/page.html"
     try:
-        start(page, "laptop", "first start")
+        more = []
+        if not start(page, "laptop", "first start"):
+            stop()
+            # Is it the graphics card? Then the rest is measured without it.
+            more = ["--disable-gpu"]
+            if not start(page, "laptop", "without the graphics card", *more):
+                return
         time.sleep(3)
         stop()
-        start(page, "laptop", "second start")
+        start(page, "laptop", "second start", *more)
         time.sleep(4)
         place = window()
         tell("window", f"{place['size'][0]}x{place['size'][1]}")

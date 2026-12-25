@@ -20,6 +20,9 @@ for (let i = 0; i < 400; i++) {
   main.append(card);
 }
 const report = (what, more) => fetch("report", { method: "POST", body: JSON.stringify({ name: "laptop", what, ...more }) });
+report("read");
+addEventListener("load", () => report("loaded"));
+// Needs a picture, which the graphics card has a part in.
 addEventListener("load", () => requestAnimationFrame(() => setTimeout(() => report("ready"))));
 // How far it was scrolled, once it stands still.
 addEventListener("scrollend", () => report("scrolled", { to: scrollY }));

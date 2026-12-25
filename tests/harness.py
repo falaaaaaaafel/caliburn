@@ -91,8 +91,8 @@ class Caliburn:
             INSERT INTO chrome_extensions (id, name, version, dir, source, installed_at) VALUES ('{name}', 'Test', '1.0', '{folder}', 'unpacked', 1);
         """
 
-    def start(self, url):
-        self.browser = subprocess.Popen([*self.wrapper, self.program, url], env=self.environment, stdout=self.log, stderr=self.log, start_new_session=True)
+    def start(self, url, *options):
+        self.browser = subprocess.Popen([*self.wrapper, self.program, *options, url], env=self.environment, stdout=self.log, stderr=self.log, start_new_session=True)
 
     def open(self, url):
         """Open an address in the running browser."""
