@@ -273,7 +273,7 @@ impl App {
             }
         }
         if !self.page_has_keyboard() {
-            return EventResult::Propagate;
+            return if pressed && self.leaves_empty_field(event, modifiers) { EventResult::PreventDefault } else { EventResult::Propagate };
         }
         if self.at_home() {
             return if pressed { self.key_at_home(event, modifiers) } else { EventResult::Propagate };
@@ -295,6 +295,22 @@ impl App {
     /// The home screen is in front, and no page.
     pub(super) fn at_home(&self) -> bool {
         self.strip.borrow().active_tab().is_some_and(super::strip::Tab::shows_home)
+    }
+
+    /// A new tab has the keyboard in the address bar. As long as nothing is typed there, the keys that walk
+    /// through the home screen have nothing else to do, and go to it.
+    fn leaves_empty_field(&self, event: &KeyEvent, modifiers: ModifiersState) -> bool {
+        let Key::Named(key) = &event.logical_key else { return false };
+        let is_empty = self.ui.get_omnibox_focused() && self.shell().get_url().is_empty();
+        if !is_empty || !modifiers.is_empty() || !self.at_home() {
+            return false;
+        }
+        match key {
+            NamedKey::PageUp | NamedKey::PageDown => {}
+            NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown => self.ui.invoke_focus_page(),
+            _ => return false,
+        }
+        self.home_key(event, modifiers)
     }
 
     fn key_at_home(&self, event: &KeyEvent, modifiers: ModifiersState) -> EventResult {

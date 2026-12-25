@@ -41,6 +41,7 @@ export component AppWindow inherits Window {
     out property <bool> tabs-focused: island.focused;
     out property <bool> tabs-reachable: island.reachable;
     out property <bool> omnibox-focused: address-bar.typing;
+    changed omnibox-focused => { Home.typing = self.omnibox-focused; }
     out property <length> page-x: pages.absolute-position.x;
     out property <length> page-y: pages.absolute-position.y;
     // The edge towards the page of the bar with the address.

@@ -72,6 +72,8 @@ export global Home {
     in-out property <bool> editing;
     // Where the keyboard is; 0 is nowhere.
     in property <int> cursor;
+    // The keyboard is in the address bar meanwhile, so nothing shows the cursor.
+    in property <bool> typing;
     // The widget whose text field has the keyboard.
     in property <int> inside;
     // 0 none, 1 the widgets, 2 the backgrounds.

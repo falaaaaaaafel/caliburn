@@ -246,7 +246,7 @@ export component HomeScreen inherits Rectangle {
     for item in root.items: thing := Rectangle {
         private property <bool> held: root.held == item.id;
         private property <bool> widget: item.size > 0;
-        private property <bool> ringed: root.live && Home.cursor == item.id && !self.held;
+        private property <bool> ringed: root.live && Home.cursor == item.id && !Home.typing && !self.held;
         // Its place in the page, or where the pointer has it. It glides when that changes.
         private property <length> wide: item.columns * root.cell;
         private property <length> high: item.rows * root.cell;
