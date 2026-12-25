@@ -23,6 +23,7 @@ slint = { version = "1.19", default-features = false, features = [
     "backend-winit",
     "renderer-femtovg",
     "renderer-software",
+    "software-renderer-path",
     "accessibility",
     "unstable-winit-030",
 ] }
@@ -85,6 +86,7 @@ psl = "2"
 # Reads names that are written in other alphabets, as the url crate does.
 idna = "1"
 futures-util = { version = "0.3.34", default-features = false }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -92,7 +94,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["net", "io-util"] }
 
 # winit has no drag and drop on Wayland, and KWin only tells the clipboard's data
-# device about drags. See vendor/smithay-clipboard/CALIBURN.md.
+# device about drags. See vendor/smithay-clipboard/PRISM.md.
 [patch.crates-io]
 smithay-clipboard = { path = "vendor/smithay-clipboard" }
 

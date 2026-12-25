@@ -80,6 +80,15 @@ pub fn rank_icon_urls(urls: &[String]) -> Vec<String> {
     out
 }
 
+/// The first icon a page advertises as an SVG. Only Chromium draws it; see `cef_engine/icon.rs`.
+pub fn vector_icon(urls: &[String]) -> Option<String> {
+    let is_vector = |url: &&String| {
+        let lower = url.to_ascii_lowercase();
+        lower.starts_with("data:image/svg") || url::Url::parse(&lower).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.path().ends_with(".svg"))
+    };
+    urls.iter().find(is_vector).cloned()
+}
+
 /// Decode PNG, ICO, JPEG or WebP and fit it into a transparent 32x32 square: RGBA, 4096 bytes.
 pub fn decode_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
@@ -95,25 +104,21 @@ pub fn decode_icon(bytes: &[u8]) -> Result<Vec<u8>> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let source = reader.decode().context("undecodable icon")?.to_rgba8();
+    fit(&reader.decode().context("undecodable icon")?.to_rgba8())
+}
+
+/// The picture in a transparent 32x32 square: RGBA, 4096 bytes.
+pub fn fit(source: &RgbaImage) -> Result<Vec<u8>> {
     if source.width() == 0 || source.height() == 0 {
         bail!("empty icon");
     }
     let (w, h) = (source.width(), source.height());
     let scale = f64::from(SIZE) / f64::from(w.max(h));
     let (nw, nh) = (((f64::from(w) * scale).round() as u32).clamp(1, SIZE), ((f64::from(h) * scale).round() as u32).clamp(1, SIZE));
-    let fitted = if (nw, nh) == (w, h) { source } else { image::imageops::resize(&source, nw, nh, FilterType::Lanczos3) };
+    let fitted = if (nw, nh) == (w, h) { source.clone() } else { image::imageops::resize(source, nw, nh, FilterType::Lanczos3) };
     let mut canvas = RgbaImage::new(SIZE, SIZE);
     image::imageops::overlay(&mut canvas, &fitted, i64::from((SIZE - nw) / 2), i64::from((SIZE - nh) / 2));
     Ok(canvas.into_raw())
-}
-
-/// The 32x32 RGBA icon as PNG, for the shared on-disk cache the New Tab page reads.
-pub fn encode_png(rgba: &[u8]) -> Option<Vec<u8>> {
-    let image = RgbaImage::from_raw(SIZE, SIZE, rgba.to_vec())?;
-    let mut out = Vec::new();
-    image.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).ok()?;
-    Some(out)
 }
 
 /// May Caliburn fetch `icon` for a page on `page_host`? Public DNS names, or the
@@ -121,6 +126,16 @@ pub fn encode_png(rgba: &[u8]) -> Option<Vec<u8>> {
 fn allowed(icon: &url::Url, page_host: &str) -> bool {
     let Some(host) = icon.host_str().map(str::to_ascii_lowercase) else { return false };
     host == page_host || super::favicons::fetchable_host(&host)
+}
+
+/// May the page at `page` be asked to show this icon? The same hosts as for [`fetch`], and no way around https.
+pub fn page_may_show(icon: &str, page: &str) -> bool {
+    if icon.starts_with("data:image/") {
+        return icon.len() <= MAX_BYTES;
+    }
+    let (Ok(icon), Ok(page)) = (url::Url::parse(icon), url::Url::parse(page)) else { return false };
+    let host = page.host_str().unwrap_or_default().to_ascii_lowercase();
+    (icon.scheme() == "https" || icon.scheme() == "http" && page.scheme() == "http") && allowed(&icon, &host)
 }
 
 /// Download an icon (an http(s) or `data:` URL) and return it as 32x32 RGBA.
@@ -162,6 +177,27 @@ mod tests {
         let mut out = Vec::new();
         image.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).unwrap();
         out
+    }
+
+    #[test]
+    fn a_vector_is_only_found_for_chromium() {
+        let urls = ["https://a.test/icon.png", "https://a.test/Logo.SVG?v=2", "data:image/svg+xml,<svg/>", "file:///x.svg"].map(String::from);
+        assert_eq!(vector_icon(&urls).as_deref(), Some("https://a.test/Logo.SVG?v=2"));
+        assert_eq!(vector_icon(&urls[2..]).as_deref(), Some("data:image/svg+xml,<svg/>"));
+        assert_eq!((vector_icon(&urls[..1]), vector_icon(&urls[3..])), (None, None));
+        assert!(!rank_icon_urls(&urls).iter().any(|url| url.to_lowercase().contains("svg")));
+    }
+
+    #[test]
+    fn a_page_is_only_asked_for_what_it_may_show() {
+        let page = "https://a.test/x";
+        assert!(page_may_show("https://a.test/i.svg", page) && page_may_show("https://cdn.test/i.svg", page));
+        assert!(page_may_show("data:image/svg+xml,<svg/>", page) && !page_may_show("data:text/html,x", page));
+        for icon in ["http://a.test/i.svg", "https://192.168.1.1/i.svg", "https://router.local/i.svg", "file:///etc/passwd", "caliburn://settings/x.svg", "about:blank"] {
+            assert!(!page_may_show(icon, page), "{icon}");
+        }
+        assert!(page_may_show("http://localhost:80/i.svg", "http://localhost:80/"));
+        assert!(!page_may_show(&format!("data:image/svg+xml,{}", "x".repeat(MAX_BYTES)), page));
     }
 
     #[test]
@@ -244,9 +280,10 @@ mod tests {
     #[test]
     fn png_round_trip_keeps_size() {
         let rgba = decode_icon(&png(32, 32)).unwrap();
-        let encoded = encode_png(&rgba).unwrap();
-        assert_eq!(decode_icon(&encoded).unwrap(), rgba);
-        assert!(encode_png(&[0; 3]).is_none());
+        let icon = RgbaImage::from_raw(SIZE, SIZE, rgba.clone()).unwrap();
+        assert_eq!(fit(&icon).unwrap(), rgba);
+        assert_eq!(decode_icon(&crate::system::pictures::to_png(&icon).unwrap()).unwrap(), rgba);
+        assert!(fit(&RgbaImage::new(0, 0)).is_err());
     }
 
     #[test]

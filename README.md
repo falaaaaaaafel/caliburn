@@ -12,7 +12,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 **Safety**
 
-- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 30 checks pass.
+- **Attacked by its own tests.** [`tests/attacks`](tests/attacks/run.py) opens hostile pages in a real Caliburn that try to get out, to spy, to track and to trick you. All 31 checks pass.
 - **A yes cannot be stolen.** A question from a page takes a yes only after half a second of calm, so a page that makes you hammer on Enter or click twice gains nothing.
 - **No sandbox, no browser.** Where the system does not allow Chromium's sandbox, Caliburn explains how to allow it and does not start. There is no switch to go on without it.
 - **Encryption, or your permission.** Every public site is asked for https. If that fails, Caliburn stops and asks; it never falls back in silence. Your answer counts for that site until you close the browser.
@@ -24,6 +24,7 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - **A vault that is never left open.** Logins are sealed with AES-256-GCM. The key lives in your keyring or behind a master password (Argon2id); without either, nothing is saved.
 - **No code from outside.** Caliburn runs no program and no script that it downloaded on its own. The filter lists it updates contain rules only. The one exception is Widevine, the module for protected video: if no copy is installed, Chromium itself fetches the signed one from Google.
 - **The home network is off limits.** What a page can make Caliburn download (icons, cover art) cannot come from your router, your printer or this computer.
+- **An icon is not trusted either.** A vector icon can ask for files on your computer or for hours of work. Only Chromium draws those, inside its sandbox; everything else is unpacked with limits.
 - **Every built-in page has its own key**, good for its own work only. A hole in the reader does not lead to your passwords.
 
 **Liquid Glass**
@@ -46,6 +47,16 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 - A sleeping tab keeps a small picture of itself, so its card is never empty. The pictures stay in memory and are gone when you close Caliburn. The page with your passwords never gets one.
 - If you like a list at the side better, choose it in the settings.
 
+**Home screen**
+
+- A new tab is a home screen with icons and widgets, like the one on a phone. Caliburn draws it itself. It is no web page, so it needs no process of its own, and no page or extension can read or change it.
+- Drag things where you want them, pull a widget's corner to make it larger, and turn to further pages with two fingers.
+- An icon grows into its page, and going back shrinks the page into its icon.
+- Widgets: clock and world clock, calendar, weather, notes, tasks, a focus timer, music from any tab, downloads, recently closed tabs, sites you often visit, and Caliburn itself (memory used, trackers blocked, tabs asleep).
+- Nothing goes out without you. Clock, calendar, notes, tasks and timer work without the internet, and what you write stays in your profile on this computer. The weather is off until you ask for it; then [Open-Meteo](https://open-meteo.com), a free service without an account, learns the city and, like any site, your IP address.
+- The background is made from your colour, one of four others, or a picture of your own. Words stay readable on all of them.
+- The arrow keys walk through everything, `Ctrl` with an arrow moves it, Enter opens it, and typing starts a search.
+
 **2 GB of memory**
 
 - On a computer with 2 GB, only the tab in front stays awake, plus those with sound, a call or a download. The others sleep 20 seconds after you leave them, or at once if the memory runs out. A tab with a half-written text stays awake.
@@ -53,13 +64,13 @@ Caliburn draws its interface with [Slint](https://slint.dev) over an offscreen-r
 
 | In 1100 MB | |
 |---|---|
-| A 720p video and four sleeping tabs | about 610 MB |
-| Most used, while five heavy tabs opened | about 1010 MB |
+| A 720p video and four sleeping tabs | about 600 MB |
+| Most used, while five heavy tabs opened | about 1000 MB |
 | Frames dropped by the video, without a graphics card | none of 299 |
 | A sleeping tab is back after | 0.3 to 0.4 s |
 | Ten more tabs, one after another | all open, nothing ended by Linux |
 
-The pages are made up, but as heavy as real ones. They come from the same computer, so on the internet a tab needs longer to come back. Measured on four cores of a cloud server on 24 December 2026; numbers from a real 2 GB laptop will follow.
+The pages are made up, but as heavy as real ones. They come from the same computer, so on the internet a tab needs longer to come back. Measured on four cores of a cloud server on 25 December 2026; numbers from a real 2 GB laptop will follow.
 
 **Everyday use**
 
@@ -72,7 +83,7 @@ The pages are made up, but as heavy as real ones. They come from the same comput
 
 ## Planned
 
-Spaces with separate logins, a home screen with widgets, encrypted DNS, more phishing protection that works on your computer alone, a bank mode, and Tor spaces.
+Spaces with separate logins, encrypted DNS, more phishing protection that works on your computer alone, a bank mode, and Tor spaces.
 
 ## Build
 

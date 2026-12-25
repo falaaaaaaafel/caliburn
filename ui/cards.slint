@@ -6,6 +6,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons, Icon, Motion } from "theme.slint";
 import { Shell, Card } from "state.slint";
 import { Glass } from "glass.slint";
+import { HomeSheet, HomeMini } from "home.slint";
 import { TitleDrag, WindowControls } from "windowcontrols.slint";
 
 global Look {
@@ -47,6 +48,33 @@ component LivePage inherits Rectangle {
         source-clip-height: 1;
         image-fit: fill;
     }
+}
+
+// The home screen, as large as its card is: from close up it is the real one, from afar a small one.
+component LiveHome inherits Rectangle {
+    in property <float> zoom;
+    in property <length> round;
+    in property <length> page-width;
+    in property <length> page-height;
+    in property <length> at-x;
+    in property <length> at-y;
+    // From 0, the page, to 1, the card.
+    in property <float> t;
+    private property <float> far: Shell.can-zoom ? clamp(root.t * 2.4 - 1.2, 0, 1) : 1;
+    border-radius: root.round;
+    clip: true;
+    if root.far < 1: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.page-width;
+        height: root.page-height;
+        transform-origin: { x: 0px, y: 0px };
+        transform-scale: root.zoom;
+        // One picture, made once.
+        cache-rendering-hint: true;
+        HomeSheet { surface: Shell.focused-pane; live: false; at-x: root.at-x; at-y: root.at-y; }
+    }
+    if root.far > 0: HomeMini { opacity: root.far; surface: Shell.focused-pane; page-width: root.page-width; page-height: root.page-height; at-x: root.at-x; at-y: root.at-y; }
 }
 
 component RoundButton inherits Rectangle {
@@ -236,8 +264,18 @@ export component TabCards inherits Rectangle {
                 }
             }
             // The page: what is on it now, how it was when it was last seen, or its icon.
-            if slot.front: LivePage { zoom: slot.width / root.page-width; round: slot.round * clamp(root.t * 1.5, 0, 1); }
-            if card.tab.kind == 0 && !slot.front && !card.has-picture: Rectangle {
+            if slot.front && Shell.panes[Shell.focused-pane].home: LiveHome {
+                zoom: slot.width / root.page-width;
+                round: slot.round * clamp(root.t * 1.5, 0, 1);
+                page-width: root.page-width;
+                page-height: root.page-height;
+                at-x: root.page-x;
+                at-y: root.page-y;
+                t: root.t;
+            }
+            if !slot.front && card.home: HomeMini { page-width: root.page-width; page-height: root.page-height; at-x: root.page-x; at-y: root.page-y; round: slot.round; }
+            if slot.front && !Shell.panes[Shell.focused-pane].home: LivePage { zoom: slot.width / root.page-width; round: slot.round * clamp(root.t * 1.5, 0, 1); }
+            if card.tab.kind == 0 && !slot.front && !card.has-picture && !card.home: Rectangle {
                 Rectangle {
                     width: 56px;
                     height: 56px;
@@ -248,7 +286,7 @@ export component TabCards inherits Rectangle {
                     if !card.tab.internal && !card.tab.has-icon: Text { text: card.tab.initial; font-size: 24px; font-weight: 700; color: Theme.on-surface-variant; }
                 }
             }
-            if card.tab.kind == 0 && !slot.front && card.has-picture: Image { width: 100%; height: 100%; source: card.picture; image-fit: fill; }
+            if card.tab.kind == 0 && !slot.front && card.has-picture && !card.home: Image { width: 100%; height: 100%; source: card.picture; image-fit: fill; }
             // Its rim.
             if !slot.label-only: Rectangle {
                 private property <length> out: card.tab.active || slot.marked ? 3px : 0px;

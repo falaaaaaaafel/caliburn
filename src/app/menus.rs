@@ -22,6 +22,10 @@ pub enum Target {
     Bookmark(i64),
     BookmarksBar,
     Extension(String),
+    /// Something on the home screen in that half of the window, or 0 for its empty ground.
+    Home(usize, i32),
+    /// A site that the home screen suggests.
+    Suggestion(String),
 }
 
 pub fn profile_row(profiles: &Profiles, profile: &Profile, current: bool) -> ProfileRow {
@@ -96,11 +100,15 @@ impl App {
         m.add("manage-passwords", "Passwords", i.get_key(), "");
         m.add("profiles", format!("Profile: {}", short(&self.shell().get_profile().name, 20)), i.get_globe(), "");
         m.line();
-        m.add("find", "Find in page", i.get_search(), "Ctrl+F");
-        m.add("reader", "Reader mode", i.get_article(), "Ctrl+Alt+R");
-        m.add("screenshot", "Screenshot", i.get_camera(), "Ctrl+Shift+S");
-        m.add("print", "Print or save as PDF", i.get_save(), "Ctrl+P");
-        m.add("devtools", "Developer tools", i.get_code(), "F12");
+        if self.at_home() {
+            m.add("edit-home", "Edit home screen", i.get_edit(), "");
+        } else {
+            m.add("find", "Find in page", i.get_search(), "Ctrl+F");
+            m.add("reader", "Reader mode", i.get_article(), "Ctrl+Alt+R");
+            m.add("screenshot", "Screenshot", i.get_camera(), "Ctrl+Shift+S");
+            m.add("print", "Print or save as PDF", i.get_save(), "Ctrl+P");
+            m.add("devtools", "Developer tools", i.get_code(), "F12");
+        }
         if let Some((label, url)) = self.strip.borrow().active_tab().map(|t| (t.label(), t.url.clone()))
             && self.can_install(&url)
         {
@@ -285,11 +293,80 @@ impl App {
         self.open_context(Target::Extension(id.to_string()), m);
     }
 
+    /// `at` is where it opens, in the window; without it, at the pointer.
+    pub(super) fn open_home_menu(&self, surface: usize, id: i32, at: Option<(f32, f32)>) {
+        use super::home::{Kind, Size};
+        let i = self.ui.global::<Icons>();
+        let none = SharedString::new;
+        let mut m = Rows(Vec::new());
+        let editing = self.ui.global::<crate::ui::Home>().get_editing();
+        match self.home_item(id) {
+            Some((Kind::Site, ..)) => {
+                m.add("open-tab", "Open in new tab", i.get_add(), "");
+                m.add("open-background", "Open in background tab", none(), "");
+                m.add("copy", "Copy address", i.get_copy(), "");
+                m.line();
+                m.add("rename", "Rename…", i.get_edit(), "");
+            }
+            Some((kind, size, sizes)) => {
+                for one in sizes {
+                    let name = match one {
+                        Size::Icon => continue,
+                        Size::Small => "small",
+                        Size::Medium => "medium",
+                        Size::Large => "large",
+                    };
+                    m.add_if(*one != size, name, one.name(), if *one == size { i.get_check() } else { none() }, "");
+                }
+                m.line();
+                match kind {
+                    Kind::Clock => m.add("cities", "Choose cities…", i.get_globe(), ""),
+                    Kind::Weather => {
+                        m.add("weather-city", "Another city…", i.get_edit(), "");
+                        m.add_if(self.services.config().appearance.newtab_weather_enabled, "weather-off", "Turn weather off", i.get_close(), "");
+                    }
+                    Kind::Tasks => m.add("clear-tasks", "Clear done tasks", i.get_check(), ""),
+                    _ => {}
+                }
+            }
+            None => {
+                m.add("gallery", "Add widget…", i.get_add(), "");
+                m.add("add-site", "Add site…", i.get_globe(), "");
+                m.add("backgrounds", "Change background…", i.get_palette(), "");
+            }
+        }
+        m.line();
+        m.add("edit", if editing { "Done" } else { "Edit home screen" }, if editing { i.get_check() } else { i.get_edit() }, "");
+        if id != 0 {
+            m.add("remove", "Remove", i.get_delete(), "Del");
+        }
+        self.anchor_at_pointer();
+        if let Some((x, y)) = at {
+            self.shell().set_anchor_x(x);
+            self.shell().set_anchor_y(y);
+        }
+        self.open_context(Target::Home(surface, id), m);
+    }
+
+    pub(super) fn open_suggestion_menu(&self, url: String) {
+        let i = self.ui.global::<Icons>();
+        let mut m = Rows(Vec::new());
+        m.add("open-tab", "Open in new tab", i.get_add(), "");
+        m.add("open-background", "Open in background tab", SharedString::new(), "");
+        m.line();
+        m.add("keep", "Put on the home screen", i.get_pin(), "");
+        m.add("hide", "Do not suggest this site", i.get_close(), "");
+        self.anchor_at_pointer();
+        self.open_context(Target::Suggestion(url), m);
+    }
+
     pub(super) fn run_context(&self, command: &str) {
         let target = std::mem::take(&mut *self.menu_target.borrow_mut());
         self.close_popover();
         match target {
             Target::None => {}
+            Target::Home(surface, id) => self.run_home_menu(surface, id, command),
+            Target::Suggestion(url) => self.run_suggestion_menu(&url, command),
             Target::Tab(id) => self.run_tab_menu(id, command),
             Target::Page(view, context) => {
                 if let Some(view) = self.views().into_iter().find(|v| v.id == view) {

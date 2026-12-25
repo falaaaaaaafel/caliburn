@@ -60,6 +60,33 @@ impl Memory {
     }
 }
 
+/// What Caliburn and its pages have for themselves. Code and files that programs share are not in it.
+pub fn used_by_caliburn() -> u64 {
+    let statuses = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| {
+        let id = entry.file_name().to_str()?.parse::<u32>().ok()?;
+        let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+        let number = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
+        // The kernel's own threads have none of these.
+        let own = number("RssAnon:")? + number("VmSwap:").unwrap_or(0);
+        Some((id, number("PPid:")? as u32, own * 1024))
+    });
+    family(std::process::id(), &statuses.collect::<Vec<_>>())
+}
+
+/// The sum over a process and everything it started, from (process, parent, bytes).
+fn family(root: u32, processes: &[(u32, u32, u64)]) -> u64 {
+    let (mut members, mut sum, mut at) = (vec![root], 0, 0);
+    while let Some(member) = members.get(at).copied() {
+        sum += processes.iter().filter(|(id, ..)| *id == member).map(|(.., bytes)| bytes).sum::<u64>();
+        members.extend(processes.iter().filter(|(id, parent, _)| *parent == member && *id != root).map(|(id, ..)| id));
+        at += 1;
+        if at > processes.len() {
+            break;
+        }
+    }
+    sum
+}
+
 fn computer(meminfo: &str) -> Option<Memory> {
     let field = |name: &str| {
         let line = meminfo.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
@@ -109,6 +136,14 @@ mod tests {
     fn this_computer_can_be_read() {
         let memory = Memory::now().unwrap();
         assert!(memory.total > 100 * MIB && memory.available <= memory.total, "{memory:?}");
+    }
+
+    #[test]
+    fn caliburns_own_memory_is_that_of_its_family() {
+        let processes = [(1, 0, 1), (10, 1, 100), (11, 10, 20), (12, 11, 3), (20, 1, 5000)];
+        assert_eq!(family(10, &processes), 123);
+        assert_eq!(family(99, &processes), 0);
+        assert!(used_by_caliburn() > MIB / 4);
     }
 
     #[test]

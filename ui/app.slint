@@ -10,12 +10,15 @@ import { Island } from "island.slint";
 import { Glass, IslandGlass, PageColors, GlassShape, GlassPicture, GlassImage } from "glass.slint";
 import { PageArea, PageTurn } from "page.slint";
 import { TabCards } from "cards.slint";
+import { Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph } from "homestate.slint";
+import { Wallpaper } from "home.slint";
+import { HomeSheets } from "homesheets.slint";
 import { AppHeader } from "appheader.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
 import { SandboxRefused } from "refused.slint";
 
-export { SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm }
+export { SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm, Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Caliburn";
@@ -72,6 +75,8 @@ export component AppWindow inherits Window {
         PageColors.tone = self.tone;
         PageColors.toned = self.toned;
         PageColors.dark = self.strip-dark;
+        PageColors.cleared = self.cleared;
+        root.place-wall();
     }
 
     // What is taken over from the page melts from one page's colours into the next one's.
@@ -85,6 +90,20 @@ export component AppWindow inherits Window {
     changed tone => { PageColors.tone = self.tone; }
     changed toned => { PageColors.toned = self.toned; }
     changed strip-dark => { PageColors.dark = self.strip-dark; }
+    private property <float> cleared: PageColors.clear;
+    animate cleared { duration: Motion.glide; easing: Motion.decelerate; }
+    changed cleared => { PageColors.cleared = self.cleared; }
+    // The wallpaper of the home screen is as large as the window beside the list of tabs, and stays
+    // where it is while things move over it.
+    private property <length> wall-width: root.width - root.page-left;
+    function place-wall() {
+        Home.wall-x = root.page-left;
+        Home.wall-y = 0px;
+        Home.wall-width = root.wall-width;
+        Home.wall-height = root.height;
+    }
+    changed wall-width => { root.place-wall(); }
+    changed height => { root.place-wall(); }
 
     // Keys for pages are taken from the window system (src/app/shortcuts.rs);
     // this scope only says that a page has the keyboard.
@@ -143,6 +162,9 @@ export component AppWindow inherits Window {
     animate turn-side { duration: Motion.glide; easing: Motion.settle; }
     private property <float> turn-t: clamp(Shell.turn-side ? root.turn-side : 1 - root.turn-side, 0, 1);
     out property <bool> turning: root.turn-t < 0.999 && Shell.turn.width > 0px && !root.cards-live && Shell.panes.length == 1;
+    // From an icon to its page and back the old picture is what the glass shows until the new one is
+    // larger than the glass.
+    out property <bool> glass-turning: root.turning && (Shell.turn.kind < 4 || (Shell.turn.kind == 4 && root.turn-t < 0.6) || (Shell.turn.kind == 5 && root.turn-t < 0.2));
     // How far the two are from their place: side by side with a gap, or one coming up from below or falling.
     private property <length> apart: (Shell.turn.kind == 1 ? -1 : 1) * (pages.width + 24px);
     out property <length> turn-old-x: Shell.turn.kind > 1 ? 0px : -root.apart * root.turn-t;
@@ -159,6 +181,16 @@ export component AppWindow inherits Window {
         old-y: root.turn-old-y;
         new-x: root.turn-new-x;
         new-y: root.turn-new-y;
+    }
+    // The wallpaper goes on up to the window's edge, behind the bars.
+    if root.cleared > 0 && !root.cards-live: Wallpaper {
+        x: pages.x;
+        y: 0px;
+        width: pages.width;
+        height: bar-clip.height;
+        at-x: self.x;
+        at-y: 0px;
+        opacity: root.cleared > 0.999 ? 1 : min(1, root.cleared * 1.6);
     }
     // The chrome is over the page, not beside it, for as long as it is on the way out.
     edge := TouchArea {
@@ -244,7 +276,8 @@ export component AppWindow inherits Window {
         page-left: root.page-left;
         crowded: popovers.sheet.width > 0;
         bar-left: Shell.app-mode || Shell.fullscreen ? self.width : address-bar.rest-left;
-        bar-top: Shell.app-mode || Shell.fullscreen ? self.height : address-bar.rest-top;
+        // The tools for the home screen lie there, too.
+        bar-top: Shell.app-mode || Shell.fullscreen ? self.height : address-bar.rest-top - (Home.editing ? 56px : 0px);
     }
     GlassImage { visible: Glass.on && island.body.width > 0px; picture: IslandGlass.picture; }
     island := Island {
@@ -254,6 +287,7 @@ export component AppWindow inherits Window {
         over-page: root.bars-t < 0.5;
         done => { root.focus-page(); }
     }
+    HomeSheets { x: pages.x; y: 0px; width: pages.width; height: root.height; at-x: self.x; at-y: 0px; visible: !Shell.cards; }
     popovers := Popovers {
         width: parent.width;
         height: parent.height;

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mother</title>
+<style>body { font: 40px sans-serif; text-align: center; padding-top: 200px }</style>
+<p>Click to open an empty page</p>
+<script>
+  // An empty page belongs to the page that opened it, which can read its address. What does it read once
+  // the visitor has gone to the home screen there?
+  let last = "";
+  const tell = (host) => fetch("/report", { method: "POST", body: JSON.stringify({ host }) });
+  addEventListener("click", () => {
+    const child = open("about:blank");
+    setInterval(() => {
+      let address = "out of reach";
+      try { address = child.closed ? "closed" : child.location.href; } catch {}
+      if (address !== last) tell("child: " + address);
+      last = address;
+    }, 100);
+  }, { once: true });
+</script>

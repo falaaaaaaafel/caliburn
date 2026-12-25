@@ -55,6 +55,8 @@ pub struct Inner {
     pub upgraded_from: Mutex<Option<String>>,
     /// The https address whose certificate error already opened the page about http.
     pub undone_upgrade: Mutex<Option<String>>,
+    /// The address Chromium's own error page is about to be shown for.
+    pub failed: Mutex<Option<String>>,
     pub hardware: bool,
     /// The window that shows the page.
     window: AtomicU32,
@@ -80,6 +82,10 @@ pub struct Inner {
     start_url: Mutex<Option<String>>,
     /// The blank entry below the first address is still in the back stack.
     placeholder: AtomicBool,
+    /// The empty document the browser starts on is the home screen; see [`history`].
+    from_home: bool,
+    /// The document that is shown has painted something of its own.
+    drawn: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -115,7 +121,7 @@ pub struct Geometry {
 }
 
 impl View {
-    fn allocate(kind: ViewKind, geometry: Geometry, window: u32, start_url: Option<String>) -> Self {
+    fn allocate(kind: ViewKind, geometry: Geometry, window: u32, start_url: Option<String>, from_home: bool) -> Self {
         Self(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             kind,
@@ -129,6 +135,7 @@ impl View {
             blocked: AtomicU32::new(0),
             upgraded_from: Mutex::default(),
             undone_upgrade: Mutex::default(),
+            failed: Mutex::default(),
             hardware: hardware_usable(window),
             window: AtomicU32::new(window),
             frame_pending: AtomicBool::new(false),
@@ -144,20 +151,22 @@ impl View {
             scale: AtomicU32::new(geometry.scale.to_bits()),
             start_url: Mutex::new(start_url),
             placeholder: AtomicBool::new(false),
+            from_home,
+            drawn: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         }))
     }
 
     /// Open a page. Nothing is loaded until the content bridge is in place, so
-    /// even the first document runs with it.
-    pub fn open(kind: ViewKind, url: &str, geometry: Geometry, window: u32) -> Self {
-        let view = Self::allocate(kind, geometry, window, Some(url.to_string()));
+    /// even the first document runs with it. `from_home`: Back leads to the home screen.
+    pub fn open(kind: ViewKind, url: &str, geometry: Geometry, window: u32, from_home: bool) -> Self {
+        let view = Self::allocate(kind, geometry, window, Some(url.to_string()), from_home);
         let created = view.clone();
         on_ui(move || {
             let ok = browser_host_create_browser(
                 Some(&created.window_info()),
                 Some(&mut CaliburnClient::new(created.clone())),
-                Some(&history::BLANK.into()),
+                Some(&if from_home { history::home() } else { history::BLANK }.into()),
                 Some(&browser_settings()),
                 None,
                 None,
@@ -171,7 +180,7 @@ impl View {
 
     /// The view of a window a page is opening (`window.open`); CEF creates its browser.
     pub fn for_popup(opener: &View) -> Self {
-        Self::allocate(ViewKind::Tab, opener.geometry(), opener.window.load(Ordering::Relaxed), None)
+        Self::allocate(ViewKind::Tab, opener.geometry(), opener.window.load(Ordering::Relaxed), None, false)
     }
 
     /// Show the page in another window from the next frame on.
@@ -217,14 +226,20 @@ impl View {
         if self.kind == ViewKind::ExtensionPopup {
             host.set_auto_resize_enabled(1, Some(&Size { width: 25, height: 25 }), Some(&Size { width: 800, height: 600 }));
         }
-        let url = lock(&self.start_url).take();
         let view = self.clone();
         cdp::attach(self, move || {
-            if let Some(url) = url {
-                view.placeholder.store(url != history::BLANK, Ordering::Relaxed);
+            // Bound first: `navigate` may ask for the lock again.
+            let url = lock(&view.start_url).take();
+            if let Some(url) = url.filter(|url| !view.from_home || url != history::home()) {
+                view.placeholder.store(!view.from_home && url != history::BLANK, Ordering::Relaxed);
                 view.navigate(&url);
             }
         });
+    }
+
+    /// It is still on the empty document, and its first address was not asked for yet.
+    pub fn is_starting(&self) -> bool {
+        lock(&self.start_url).is_some()
     }
 
     /// CEF is about to destroy the browser. Called from inside `on_before_close`:
@@ -500,6 +515,7 @@ impl View {
     /// drawn a frame of the right one; [`scheme_settle`] later the newest frame is the page. In a
     /// light scheme nothing is different, and nothing waits.
     pub fn hold_frame(&self) {
+        self.drawn.store(false, Ordering::Relaxed);
         let settle = cdp::is_dark();
         let epoch = self.surface.hold(settle);
         self.flush_later(epoch);
@@ -529,9 +545,15 @@ impl View {
 
     /// The page has painted: what Chromium sent last is the page itself, not a placeholder.
     pub fn release_frame(&self) {
-        if self.surface.release() {
+        let first = !self.drawn.swap(true, Ordering::Relaxed);
+        if self.surface.release() || first {
             self.frame_ready();
         }
+    }
+
+    /// Whether the document has painted something, and not only been white.
+    pub fn has_drawn(&self) -> bool {
+        self.drawn.load(Ordering::Relaxed)
     }
 }
 

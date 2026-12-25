@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::Result;
 use slint::{Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
-use super::strip::TabId;
+use super::strip::{Cover, TabId};
 use super::{App, later, windows};
 use crate::cef_engine::ViewId;
 use crate::ui::{Card, TabRow};
@@ -230,6 +230,7 @@ impl App {
         let mut cards = deal(rows, &self.cards.model, &self.leaving.borrow());
         let pictures = self.cards.pictures.borrow();
         for card in &mut cards {
+            card.home = card.tab.kind == 0 && self.strip.borrow().get(card.tab.id).is_some_and(|t| t.shows_home());
             if card.tab.kind == 0
                 && let Some(Some(picture)) = pictures.get(&card.tab.id)
             {
@@ -319,7 +320,7 @@ impl App {
 
     /// Keep how the tab's page looks now.
     pub(super) fn take_picture(&self, id: TabId) {
-        let view = self.strip.borrow().get(id).filter(|t| may_be_kept(&t.url)).and_then(|t| t.view.clone());
+        let view = self.strip.borrow().get(id).filter(|t| may_be_kept(&t.url) && !t.is_home() && t.cover == Cover::None).and_then(|t| t.view.clone());
         let Some(view) = view.filter(|_| !self.is_app()) else { return };
         let (window, runtime) = (self.id, self.services.runtime.handle().clone());
         view.picture(move |picture| {

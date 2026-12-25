@@ -13,11 +13,11 @@ use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinSet};
 
 use super::{App, on_ui_thread, on_view, windows};
-use crate::cef_engine::{View, ViewId, cdp};
+use crate::cef_engine::{self, View, ViewId, cdp};
 use crate::services;
-use crate::system::{desktop, favicons, tab_icons};
+use crate::system::{desktop, favicons, pictures, tab_icons};
 use crate::ui::{InstallOffer, MenuRow};
-use crate::webapps::{self, Icon, Manifest, WebApp};
+use crate::webapps::{self, Manifest, WebApp};
 
 /// Offered when a site has no icon Caliburn can use.
 const FALLBACK_ICON: &[u8] = include_bytes!("../../assets/icons/caliburn-256x256.png");
@@ -72,7 +72,7 @@ pub fn app_for(url: &str) -> WebApp {
 
 pub fn installed_icon(id: &str) -> Option<slint::Image> {
     let data = data_dir()?;
-    webapps::icon_paths(&data, id).iter().find_map(|p| slint::Image::load_from_path(p).ok())
+    pictures::decode(&std::fs::read(webapps::icon_path(&data, id)).ok()?).as_ref().map(pictures::to_slint)
 }
 
 /// What the dialog is open on.
@@ -84,7 +84,7 @@ struct Open {
     origin: Option<String>,
     app: WebApp,
     /// `None` while the real one is being looked for.
-    icon: Option<Icon>,
+    icon: Option<Vec<u8>>,
     /// The name as Caliburn put it in the field, to tell whether the person has typed since.
     shown_name: String,
     _lookup: Option<StopOnDrop>,
@@ -108,8 +108,9 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 struct Prepared {
     app: WebApp,
-    icon: Icon,
-    /// The icon decoded, so the UI thread only wraps it. `None` for vector icons.
+    /// A square 256×256 PNG.
+    icon: Vec<u8>,
+    /// The icon decoded, so the UI thread only wraps it.
     pixels: Option<SharedPixelBuffer<Rgba8Pixel>>,
     /// The site's own icon, not a stand-in; only these are kept for next time.
     genuine: bool,
@@ -135,7 +136,8 @@ fn remember(url: &str, prepared: &Prepared) {
 /// An icon file, decoded off the UI thread.
 enum Fetched {
     Raster(RgbaImage),
-    Svg(Vec<u8>),
+    /// The address of a vector.
+    Svg(String),
 }
 
 async fn bytes_of(client: &reqwest::Client, url: &str, page_host: &str) -> Option<Vec<u8>> {
@@ -163,7 +165,7 @@ async fn bytes_of(client: &reqwest::Client, url: &str, page_host: &str) -> Optio
 async fn fetch_one(client: reqwest::Client, url: String, page_host: String) -> Option<Fetched> {
     let bytes = bytes_of(&client, &url, &page_host).await?;
     if favicons::sniff(&bytes).is_some_and(|(mime, _)| mime == "image/svg+xml") {
-        return Some(Fetched::Svg(bytes));
+        return Some(Fetched::Svg(url));
     }
     // Decoding and resizing a large icon is real work: not on the async workers.
     tokio::task::spawn_blocking(move || webapps::launcher_canvas(&bytes).ok()).await.ok().flatten().map(Fetched::Raster)
@@ -231,9 +233,9 @@ fn stand_in(origin: Option<&str>) -> RgbaImage {
         .unwrap_or_else(|| RgbaImage::new(webapps::ICON_SIZE, webapps::ICON_SIZE))
 }
 
-fn raster(canvas: &RgbaImage) -> Option<(Icon, SharedPixelBuffer<Rgba8Pixel>)> {
+fn raster(canvas: &RgbaImage) -> Option<(Vec<u8>, SharedPixelBuffer<Rgba8Pixel>)> {
     let (w, h) = canvas.dimensions();
-    Some((Icon::Png(webapps::encode_png(canvas).ok()?), SharedPixelBuffer::clone_from_slice(canvas.as_raw(), w, h)))
+    Some((webapps::encode_png(canvas).ok()?, SharedPixelBuffer::clone_from_slice(canvas.as_raw(), w, h)))
 }
 
 async fn answer<T>(rx: oneshot::Receiver<T>) -> Option<T> {
@@ -250,10 +252,10 @@ async fn prepare(view: View, url: String, title: String, provisional: WebApp) ->
     let (reply, links) = tokio::join!(answer(manifest_rx), answer(links_rx));
     let reply = reply.flatten().unwrap_or_default();
     let manifest = webapps::parse_manifest(reply["data"].as_str().unwrap_or_default(), reply["url"].as_str().unwrap_or_default(), &url);
-    build(&url, &title, manifest, links.flatten(), provisional).await
+    build(&view, &url, &title, manifest, links.flatten(), provisional).await
 }
 
-async fn build(url: &str, title: &str, manifest: Manifest, links: Option<Value>, provisional: WebApp) -> Prepared {
+async fn build(view: &View, url: &str, title: &str, manifest: Manifest, links: Option<Value>, provisional: WebApp) -> Prepared {
     let host = services::host_of(url);
     let origin = tab_icons::origin_of(url);
     let mut candidates = manifest.icons.clone();
@@ -270,30 +272,24 @@ async fn build(url: &str, title: &str, manifest: Manifest, links: Option<Value>,
         Ok(client) => tokio::time::timeout(ICON_DEADLINE, best_icon(&client, &candidates, &host)).await.ok().flatten(),
         Err(_) => None,
     };
-    match found {
-        Some(Fetched::Raster(canvas)) => {
-            let made = tokio::task::spawn_blocking(move || raster(&canvas)).await.ok().flatten();
-            if let Some((icon, pixels)) = made {
-                return Prepared { app, icon, pixels: Some(pixels), genuine: true };
-            }
-        }
-        Some(Fetched::Svg(bytes)) => return Prepared { app, icon: Icon::Svg(bytes), pixels: None, genuine: true },
-        None => {}
+    let canvas = match found {
+        Some(Fetched::Raster(canvas)) => Some(canvas),
+        Some(Fetched::Svg(icon)) => cef_engine::icon::draw(view, &icon, url).await.and_then(|drawn| webapps::fit_canvas(drawn).ok()),
+        None => None,
+    };
+    if let Some((icon, pixels)) = tokio::task::spawn_blocking(move || raster(&canvas?)).await.ok().flatten() {
+        return Prepared { app, icon, pixels: Some(pixels), genuine: true };
     }
     // Nothing usable came: what the dialog already shows is what gets installed.
     let made = tokio::task::spawn_blocking(move || raster(&stand_in(origin.as_deref()))).await.ok().flatten();
     match made {
         Some((icon, pixels)) => Prepared { app, icon, pixels: Some(pixels), genuine: false },
-        None => Prepared { app, icon: Icon::Png(FALLBACK_ICON.to_vec()), pixels: None, genuine: false },
+        None => Prepared { app, icon: FALLBACK_ICON.to_vec(), pixels: None, genuine: false },
     }
 }
 
 fn image_of(prepared: &Prepared) -> Option<slint::Image> {
-    match (&prepared.pixels, &prepared.icon) {
-        (Some(pixels), _) => Some(slint::Image::from_rgba8(pixels.clone())),
-        (None, Icon::Svg(bytes)) => slint::Image::load_from_svg_data(bytes).ok(),
-        (None, Icon::Png(_)) => None,
-    }
+    prepared.pixels.clone().map(slint::Image::from_rgba8)
 }
 
 impl App {
@@ -416,7 +412,7 @@ impl App {
             return;
         }
         let Some(Open { mut app, icon, .. }) = self.offer.borrow_mut().0.take() else { return };
-        let icon = icon.unwrap_or_else(|| Icon::Png(FALLBACK_ICON.to_vec()));
+        let icon = icon.unwrap_or_else(|| FALLBACK_ICON.to_vec());
         self.shell().set_install(InstallOffer::default());
         self.ui.invoke_focus_page();
         if !yes {
@@ -543,7 +539,7 @@ mod tests {
     fn a_better_candidate_still_in_flight_is_waited_for() {
         assert_eq!(verdict(&[None, ready()]), Verdict::Wait);
         assert_eq!(verdict(&[Some(None), ready(), None]), Verdict::Raster(1));
-        assert_eq!(verdict(&[Some(None), Some(Some(Fetched::Svg(Vec::new())))]), Verdict::Done);
+        assert_eq!(verdict(&[Some(None), Some(Some(Fetched::Svg(String::new())))]), Verdict::Done);
         assert_eq!(verdict(&[]), Verdict::Done);
     }
 
@@ -606,7 +602,7 @@ mod tests {
     fn a_finished_offer_is_reused_for_the_same_page_only() {
         let prepared = |genuine| Prepared {
             app: WebApp { id: "caliburn-app-x-1".into(), name: "X".into(), url: "https://x.test/".into(), profile: "default".into() },
-            icon: Icon::Svg(Vec::new()),
+            icon: Vec::new(),
             pixels: None,
             genuine,
         };

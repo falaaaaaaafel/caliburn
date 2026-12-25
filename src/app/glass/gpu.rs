@@ -45,7 +45,13 @@ pub struct Painter {
     layers: [Layers; 2],
     /// A page, very small, to read its colours from.
     small: Option<Target>,
+    /// The wallpapers seen last. Each keeps its picture, so that no other can have the same address.
+    papers: Vec<(Pixels, glow::Texture)>,
 }
+
+type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+/// The one of the page that leaves, of the one that comes, and of the other half.
+const PAPERS: usize = 3;
 
 /// What one piece of glass is made of.
 #[derive(Default)]
@@ -179,6 +185,7 @@ impl Painter {
                 glass,
                 layers: Default::default(),
                 small: None,
+                papers: Vec::new(),
             })
         }
     }
@@ -216,7 +223,7 @@ impl Painter {
 
     /// The picture, and what the page behind it looks like if `measure`.
     pub fn draw(&mut self, part: Part, scene: &Scene, stage: Stage, pages: &[&Page], measure: bool) -> Option<(Image, Option<Seen>)> {
-        let Self { gl, corners, layout, copy, down, up, glass, layers, .. } = self;
+        let Self { gl, corners, layout, copy, down, up, glass, layers, papers, .. } = self;
         let Layers { levels, softer, picture } = &mut layers[part as usize];
         // More pixels per centimetre need one more step for the same blur.
         let steps = if scene.scale >= 1.75 { 4 } else { 3 };
@@ -241,11 +248,14 @@ impl Painter {
             gl.clear_color(r, g, b, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
             for (index, page) in pages.iter().enumerate() {
-                let Frame::Texture { id, width: w, height: h } = page.frame else { continue };
-                let from = if index == 0 { 0.0 } else { page.x - (stage.x - PAD) as f32 };
+                let texture = match &page.frame {
+                    Frame::Texture { id, .. } => glow::NativeTexture(*id),
+                    Frame::Pixels(pixels) => paper(gl, papers, pixels)?,
+                };
+                let from = if index == 0 { 0.0 } else { page.left - (stage.x - PAD) as f32 };
                 let (left, top) = ((stage.x - PAD) as f32 + from - page.x, (stage.y - PAD) as f32 - page.y);
-                let (w, h) = (w as f32, h as f32);
-                gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(id)));
+                let (w, h) = (page.width.max(1.0), page.height.max(1.0));
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.uniform_4_f32(copy.get("source"), left / w, top / h, (width as f32 - from) / w, height as f32 / h);
                 gl.uniform_4_f32(copy.get("place"), from, 0.0, width as f32 - from, height as f32);
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -317,6 +327,9 @@ impl Drop for Painter {
                 gl.delete_framebuffer(target.framebuffer);
                 gl.delete_texture(target.texture);
             }
+            for (_, texture) in self.papers.drain(..) {
+                gl.delete_texture(texture);
+            }
             for program in [&self.copy, &self.down, &self.up, &self.glass] {
                 gl.delete_program(program.program);
             }
@@ -325,6 +338,40 @@ impl Drop for Painter {
                 gl.delete_vertex_array(layout);
             }
         }
+    }
+}
+
+/// Between its pixels the bound texture is a mixture, and beyond its edges it goes on as it ends.
+unsafe fn smooth(gl: &glow::Context) {
+    let settings = [
+        (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+    ];
+    for (name, value) in settings {
+        unsafe { gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32) };
+    }
+}
+
+/// The texture of a wallpaper, made when it is seen for the first time.
+unsafe fn paper(gl: &glow::Context, papers: &mut Vec<(Pixels, glow::Texture)>, pixels: &Pixels) -> Option<glow::Texture> {
+    let address = |p: &Pixels| p.as_bytes().as_ptr();
+    if let Some((_, texture)) = papers.iter().find(|(known, _)| address(known) == address(pixels)) {
+        return Some(*texture);
+    }
+    unsafe {
+        while papers.len() >= PAPERS {
+            gl.delete_texture(papers.remove(0).1);
+        }
+        let texture = gl.create_texture().ok()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        let data = glow::PixelUnpackData::Slice(Some(pixels.as_bytes()));
+        let (width, height) = (pixels.width() as i32, pixels.height() as i32);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, width, height, 0, glow::RGBA, glow::UNSIGNED_BYTE, data);
+        smooth(gl);
+        papers.push((pixels.clone(), texture));
+        Some(texture)
     }
 }
 
@@ -340,14 +387,7 @@ unsafe fn ready<'a>(gl: &glow::Context, slot: &'a mut Option<Target>, width: i32
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             let empty = glow::PixelUnpackData::Slice(None);
             gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, width, height, 0, glow::RGBA, glow::UNSIGNED_BYTE, empty);
-            for (name, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
-            }
+            smooth(gl);
             let framebuffer = gl.create_framebuffer().ok()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);

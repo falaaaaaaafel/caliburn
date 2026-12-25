@@ -8,14 +8,14 @@ import { PageColors } from "glass.slint";
 // lies on it. It moves the window and holds its buttons.
 export component TopStrip inherits Rectangle {
     height: 40px;
-    background: PageColors.strip;
+    background: PageColors.ground;
     TitleDrag { }
     WindowControls { x: parent.width - self.width; y: 0px; height: parent.height; ink: PageColors.ink; }
 }
 
 export component BookmarksBar inherits Rectangle {
     height: 36px;
-    background: PageColors.strip;
+    background: PageColors.ground;
     clip: true;
 
     // Drag to reorder: the pill being dragged, and the gap it would land in.

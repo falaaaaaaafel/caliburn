@@ -322,7 +322,10 @@ wrap_display_handler! {
                 return;
             }
             let url = opt_text(url);
-            if url == "about:blank" && lock(&self.view.url).as_str() != url && self.view.cdp.main_context().is_none() {
+            if self.view.is_starting() && (url == history::BLANK || url == history::home()) {
+                return;
+            }
+            if url == history::BLANK && lock(&self.view.url).as_str() != url && self.view.cdp.main_context().is_none() {
                 return; // The empty document every tab starts with.
             }
             {
@@ -426,6 +429,9 @@ wrap_life_span_handler! {
     }
 }
 
+/// Chromium's `net::ERR_ABORTED`.
+const ABORTED: i32 = -3;
+
 wrap_load_handler! {
     struct Load {
         view: View,
@@ -435,6 +441,10 @@ wrap_load_handler! {
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
             if is_loading == 0 {
                 self.view.navigation_stopped();
+            }
+            // That is about the empty document.
+            if self.view.is_starting() {
+                return;
             }
             let back = can_go_back == 1 && browser.is_some_and(|b| history::can_go_back(b));
             emit(EngineEvent::Loading {
@@ -461,9 +471,14 @@ wrap_load_handler! {
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
             let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
             let url = text(frame.url());
-            // Error pages finish without having started.
+            // Error pages finish without having started, and nobody else says that the address is theirs now.
             self.view.drop_placeholder(&url);
-            emit(EngineEvent::Loaded { view: self.view.id, url, status: http_status_code });
+            let failed = lock(&self.view.failed).take().is_some_and(|failed| failed == url);
+            if failed {
+                lock(&self.view.url).clone_from(&url);
+                emit(EngineEvent::Address { view: self.view.id, url: url.clone() });
+            }
+            emit(EngineEvent::Loaded { view: self.view.id, url, status: if failed { 0 } else { http_status_code } });
         }
 
         fn on_load_error(
@@ -475,11 +490,15 @@ wrap_load_handler! {
             let code = cef::sys::cef_errorcode_t::from(error_code) as i32;
             if !certs::is_certificate_error(code) {
                 if !insecure::is_general(code) {
-                    self.view.no_https(&failed, insecure::Why::Failed);
+                    if self.view.no_https(&failed, insecure::Why::Failed) {
+                        return;
+                    }
                 } else if failed.starts_with("https://") {
                     // Offline, or stopped by the user: that is not about https.
                     *lock(&self.view.upgraded_from) = None;
                 }
+                // What was only stopped (or became a download) has no page.
+                *lock(&self.view.failed) = (code != ABORTED).then_some(failed);
                 return;
             }
             // The page about http was already opened in `on_certificate_error`.
@@ -496,15 +515,18 @@ wrap_load_handler! {
 
 impl View {
     /// The https version of a page failed: ask the user before anything goes out over http.
-    pub(super) fn no_https(&self, failed: &str, why: insecure::Why) {
-        let Some(original) = lock(&self.upgraded_from).take() else { return };
-        if services::host_of(&original) == services::host_of(failed) {
+    /// Whether that page is on its way now.
+    pub(super) fn no_https(&self, failed: &str, why: insecure::Why) -> bool {
+        let Some(original) = lock(&self.upgraded_from).take() else { return false };
+        let same = services::host_of(&original) == services::host_of(failed);
+        if same {
             if why == insecure::Why::Certificate {
                 // The load error of this very address follows; it must not open the certificate's page.
                 *lock(&self.undone_upgrade) = Some(failed.to_string());
             }
             self.load(&insecure::page_address(&original, why));
         }
+        same
     }
 }
 
@@ -523,6 +545,11 @@ wrap_request_handler! {
                 return 0;
             }
             let url = text(request.url());
+            // Caliburn draws that itself; the address is only known here for links to it.
+            if url.starts_with("caliburn://newtab") {
+                self.view.load(history::home());
+                return 1;
+            }
             let get = text(request.method()) == "GET";
             let path = url.split(['?', '#']).next().unwrap_or_default();
             if get && user_gesture == 1 && (path.ends_with(".user.js") || path.ends_with(".user.css")) {

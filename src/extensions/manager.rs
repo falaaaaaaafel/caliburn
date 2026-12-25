@@ -262,7 +262,7 @@ impl Manager {
             bail!("unexpected helper id {id}");
         }
         let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
-        let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry, 0);
+        let view = View::open(ViewKind::ExtensionPopup, &format!("chrome-extension://{HELPER_ID}/host.html"), geometry, 0, false);
         view.set_visible(false);
         *helper = Some(view);
         Ok(())
@@ -472,7 +472,7 @@ impl Manager {
         self.ask_helper(format!("setEnabled({}, true)", json!(entry.record.id))).await?;
         let geometry = Geometry { width: 1, height: 1, scale: 1.0 };
         let url = entry.url("manifest.json");
-        let view = View::open(ViewKind::ExtensionPopup, &url, geometry, 0);
+        let view = View::open(ViewKind::ExtensionPopup, &url, geometry, 0, false);
         view.set_visible(false);
         let ready = "location.protocol === 'chrome-extension:' && typeof chrome?.runtime?.setUninstallURL === 'function'";
         let mut result = Err(anyhow::anyhow!("its page did not open"));

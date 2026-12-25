@@ -302,18 +302,18 @@ mod tests {
 
     #[test]
     fn api_callers_need_the_token_of_their_own_page() {
-        let token = token_for("secret", "newtab");
+        let token = token_for("secret", "history");
         let ok = |frame: Option<&str>, token: &str, page: &str| trusted_caller(frame, token, "secret", page);
-        assert!(ok(Some("caliburn://newtab/"), &token, "newtab"));
-        assert!(ok(Some(""), &token, "newtab"), "the frame address is empty before commit");
-        assert!(ok(None, &token, "newtab"));
-        assert!(!ok(Some("https://evil.test/"), &token, "newtab"));
-        assert!(!ok(Some("caliburn://newtab/"), "", "newtab"));
+        assert!(ok(Some("caliburn://history/"), &token, "history"));
+        assert!(ok(Some(""), &token, "history"), "the frame address is empty before commit");
+        assert!(ok(None, &token, "history"));
+        assert!(!ok(Some("https://evil.test/"), &token, "history"));
+        assert!(!ok(Some("caliburn://history/"), "", "history"));
         // One page's token opens nothing on another page.
         assert!(!ok(Some("caliburn://settings/"), &token, "settings"));
         assert!(!ok(None, &token, "passwords"));
-        assert!(!ok(Some("caliburn://reader/"), &token, "newtab"));
-        assert!(!trusted_caller(None, &token_for("", "newtab"), "", "newtab"), "no secret, no answer");
+        assert!(!ok(Some("caliburn://reader/"), &token, "history"));
+        assert!(!trusted_caller(None, &token_for("", "history"), "", "history"), "no secret, no answer");
     }
 
     #[test]
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn caliburn_addresses_are_split() {
         assert_eq!(split("caliburn://Settings/api/save?x=1#y"), Some(("settings".into(), "api/save".into())));
-        assert_eq!(split("caliburn://newtab"), Some(("newtab".into(), String::new())));
+        assert_eq!(split("caliburn://history"), Some(("history".into(), String::new())));
         assert_eq!(split("https://caliburn/"), None);
         assert_eq!(query("caliburn://reader/?id=a%20b&x=2#f", "id").as_deref(), Some("a b"));
         assert_eq!(query("caliburn://reader/", "id"), None);

@@ -60,6 +60,15 @@ pub async fn watch() -> zbus::Result<()> {
     Ok(())
 }
 
+/// Caliburn's own message to the user. Without a notification server it is lost.
+pub async fn show(title: &str, text: &str) -> zbus::Result<()> {
+    let bus = zbus::Connection::session().await?;
+    let hints = std::collections::HashMap::from([("desktop-entry", zbus::zvariant::Value::from(super::desktop::APP_ID))]);
+    let message = ("Caliburn", 0u32, super::desktop::APP_ID, title, text, Vec::<&str>::new(), hints, -1i32);
+    bus.call_method(Some(INTERFACE), "/org/freedesktop/Notifications", Some(INTERFACE), "Notify", &message).await?;
+    Ok(())
+}
+
 fn take_fresh(click: &mut Option<Click>) -> Option<Option<String>> {
     click.take().filter(|c| c.at.elapsed() < FRESH).map(|c| c.token)
 }

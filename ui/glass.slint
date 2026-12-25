@@ -22,6 +22,11 @@ export global PageColors {
     in-out property <color> tone;
     in-out property <float> toned;
     in-out property <float> dark;
+    // The home screen goes on behind the strip: how much of the strip's own colour is gone.
+    in property <float> clear;
+    in-out property <float> cleared;
+    // The strip's ground.
+    out property <color> ground: root.strip.with-alpha(1 - root.cleared);
     // The colours of what is written on the strip above the page.
     out property <color> ink: Colors.white.mix(Colors.black, root.dark);
     out property <color> ink-soft: root.ink.with-alpha(0.88);

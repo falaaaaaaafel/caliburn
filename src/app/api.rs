@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
-use super::{App, apps, bookmarks::bookmarks_changed, newtab, on_every_window, on_ui_thread, open_app_window, passwords, scripts};
+use super::{App, apps, bookmarks::bookmarks_changed, on_every_window, on_ui_thread, open_app_window, passwords, scripts};
 use crate::adblock::LISTS;
 use crate::cef_engine::{certs, insecure, nss, pages::Response, widevine};
 use crate::config::{self, SEARCH_ENGINES};
@@ -29,7 +29,6 @@ use crate::vault::auth::Refused;
 /// The calls each page needs, and no others.
 fn may_call(page: &str, call: &str, body: &Value) -> bool {
     let calls: &[&str] = match page {
-        "newtab" => &["newtab", "newtab/act"],
         "certerror" => &["certerror", "certerror/continue"],
         "insecure" => &["insecure/continue"],
         "history" => &["history", "history/delete", "settings/clear"],
@@ -121,10 +120,6 @@ fn handle(call: &str, body: &Value) -> Result<Value> {
     let services = services::get();
     let done = Ok(json!({}));
     match call {
-        // ---------------- New Tab ----------------
-        "newtab" => Ok(newtab::data()),
-        "newtab/act" => newtab::act(body),
-
         // ---------------- Certificate errors ----------------
         "certerror" => match certs::refused(id(body)? as u64, text(body, "url")) {
             Some(refused) => Ok(serde_json::to_value(refused)?),
@@ -530,8 +525,7 @@ fn app_list() -> Result<Value> {
     let apps: Vec<Value> = installed_apps()
         .into_iter()
         .map(|a| {
-            let [png, _] = crate::webapps::icon_paths(&data, &a.id);
-            let icon = std::fs::read(png)
+            let icon = std::fs::read(crate::webapps::icon_path(&data, &a.id))
                 .ok()
                 .map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
             let profile = services.profiles.get(&a.profile).map(|p| p.name).unwrap_or_else(|| a.profile.clone());
@@ -663,7 +657,6 @@ mod tests {
             ("reader", include_str!("../../ui/pages/reader.js")),
             ("certerror", include_str!("../../ui/pages/certerror.js")),
             ("insecure", include_str!("../../ui/pages/insecure.js")),
-            ("newtab", include_str!("../../ui/pages/newtab.js")),
         ];
         let asks = regex::Regex::new(r#"\bask\("([a-z-]+)""#).unwrap();
         for (page, source) in pages {
@@ -683,7 +676,7 @@ mod tests {
                 assert!(may_call(page, &call, &json!({ page: {} })), "{page} calls {call}");
             }
         }
-        for page in ["newtab", "reader", "certerror", "insecure", "history", "bookmarks", "downloads", "extensions", "welcome", "settings", "nowhere"] {
+        for page in ["reader", "certerror", "insecure", "history", "bookmarks", "downloads", "extensions", "welcome", "settings", "nowhere"] {
             for call in ["passwords/reveal", "passwords/copy", "passwords/edit"] {
                 assert!(!may_call(page, call, &Value::Null), "{page} must not reach {call}");
             }
@@ -691,7 +684,7 @@ mod tests {
         assert!(!may_call("reader", "settings/change", &json!({ "privacy": { "https_upgrade": false } })));
         assert!(!may_call("extensions", "settings/change", &json!({ "extensions": {}, "privacy": {} })));
         assert!(!may_call("reader", "settings/change", &json!({})));
-        assert!(!may_call("newtab", "settings", &Value::Null));
+        assert!(!may_call("insecure", "settings", &Value::Null));
     }
 
     #[test]

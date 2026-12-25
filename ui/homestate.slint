@@ -1,0 +1,121 @@
+// What the home screen shows: everything between `src/app/home` and `ui/home.slint`.
+
+export enum HomeKind { site, clock, weather, calendar, notes, tasks, focus, music, downloads, statistics, recent, suggested }
+
+// Something on the home screen: an icon (`size` 0) or a widget (1 small, 2 medium, 3 large). Its
+// place is in cells. `tile` is the icon's picture; with `letter` it is empty and gets that letter.
+export struct HomeItem {
+    id: int, kind: HomeKind, size: int,
+    page: int, column: int, row: int, columns: int, rows: int,
+    title: string, tile: image, letter: string, text: string,
+}
+
+export struct HomeGrid { cell: length, columns: int, rows: int, left: length, top: length, pages: int }
+
+// `hour` and `minute` are parts of a full turn.
+export struct ClockFace { name: string, note: string, time: string, hour: float, minute: float, night: bool }
+export struct CalendarDay { text: string, here: bool, today: bool, weekend: bool }
+export struct CalendarMonth { title: string, year: string, letters: [string], days: [CalendarDay], current: bool, weekday: string, day: string }
+
+// 0 the user has not asked for it, 1 on its way, 2 there, 3 it could not be fetched.
+export struct WeatherNow { state: int, city: string, temperature: string, label: string, icon: string, high: string, low: string }
+export struct WeatherHour { time: string, icon: string, temperature: string }
+// `from` and `to`: the day's part of the range of all days.
+export struct WeatherDay { name: string, icon: string, low: string, high: string, from: float, to: float }
+
+export struct HomeTask { id: int, text: string, done: bool }
+export struct FocusTimer { running: bool, resting: bool, begun: bool, part: float, left: string, rounds: int }
+export struct HomeStatistics {
+    memory: string, memory-unit: string, memory-part: float, memory-note: string,
+    sleeping: string, tabs-note: string, blocked: string, blocked-note: string,
+}
+export struct HomeLink { id: int, title: string, place: string, icon: image, has-icon: bool, letter: string, tile: image }
+export struct HomeDownload { id: int, name: string, detail: string, progress: float, running: bool, failed: bool }
+export struct GalleryEntry { kind: HomeKind, name: string, about: string, small: bool, medium: bool, large: bool }
+export struct HomeTheme { id: string, name: string, picture: image }
+
+// The way of an icon to a page and back: `t` is 0 at the icon and 1 where the page fills its place.
+export struct HomeMorph { x: length, y: length, side: length, tile: image, letter: string, colour: color, settled: color }
+
+export global Home {
+    // ---------------- Look ----------------
+    in property <image> wallpaper;
+    // The same as seen through the widgets' glass, very small.
+    in property <image> glass;
+    // The glass is dark and what is written on it bright.
+    in property <bool> dark: true;
+    // The names of the icons need something behind them.
+    in property <bool> plates;
+    in property <color> accent: #d0bcff;
+    in property <color> on-accent: #381e72;
+    out property <color> ink: root.dark ? #ffffff : #101014;
+    // `SOFT` in `src/app/home/wallpaper.rs`; the tests there hold both to 4.5 : 1.
+    out property <color> ink-soft: root.ink.with-alpha(0.74);
+    out property <color> layer: root.ink.with-alpha(0.12);
+    out property <color> line: root.ink.with-alpha(0.14);
+    // Where the wallpaper is in the window. The window keeps these.
+    in-out property <length> wall-x;
+    in-out property <length> wall-y;
+    in-out property <length> wall-width;
+    in-out property <length> wall-height;
+
+    // ---------------- Things ----------------
+    // One for each half of the window.
+    in property <[HomeItem]> items;
+    in property <[HomeItem]> other-items;
+    in property <[HomeGrid]> grids;
+    // The page in sight, for each half.
+    in property <[int]> pages;
+    // Somebody has just moved something: things glide to their places. Else, as when the window changes
+    // its size, they are simply there.
+    in property <bool> gliding;
+    in-out property <bool> editing;
+    // Where the keyboard is; 0 is nowhere.
+    in property <int> cursor;
+    // The widget whose text field has the keyboard.
+    in property <int> inside;
+    // 0 none, 1 the widgets, 2 the backgrounds.
+    in-out property <int> sheet;
+    in property <[GalleryEntry]> gallery;
+    in-out property <int> gallery-row;
+    in-out property <int> gallery-size: 2;
+    in property <[HomeTheme]> themes;
+    in property <string> theme;
+    in property <float> dim;
+    in property <bool> has-picture;
+    in property <HomeMorph> morph;
+
+    // ---------------- What the widgets tell ----------------
+    in property <ClockFace> clock;
+    in property <[ClockFace]> world;
+    in property <CalendarMonth> calendar;
+    in property <WeatherNow> weather;
+    in property <[WeatherHour]> hours;
+    in property <[WeatherDay]> days;
+    in property <[HomeTask]> tasks;
+    in property <int> open-tasks;
+    in property <FocusTimer> focus-timer;
+    in property <[HomeDownload]> downloads;
+    in property <HomeStatistics> statistics;
+    in property <[HomeLink]> recent;
+    in property <[HomeLink]> suggested;
+
+    // ---------------- What the user does ----------------
+    callback resized(int, length, length);
+    // Which half, which thing; `aside` opens it in a tab behind this one.
+    callback open(int, int, bool);
+    callback menu(int, int);
+    // The held thing's middle is at (x, y) of the page in sight.
+    callback dragged(int, int, length, length);
+    callback dropped(int, int);
+    callback turn-page(int, int);
+    // Another size while the corner is dragged: columns and rows.
+    callback stretched(int, int, int);
+    callback add(HomeKind, int);
+    callback write-note(int, string);
+    callback add-task(string);
+    callback choose-theme(string);
+    callback choose-dim(float);
+    // Everything that needs no more than a name and a number.
+    callback do(string, int);
+}

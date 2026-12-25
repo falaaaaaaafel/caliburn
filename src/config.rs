@@ -80,9 +80,9 @@ pub struct General {
     pub search_engine_url: String,
     /// Reopen the last session's tabs when Caliburn starts.
     pub restore_session_on_startup: bool,
-    /// What opens instead when the session is not restored (`Restore` counts as the New Tab page).
+    /// What opens instead when the session is not restored (`Restore` counts as the home screen).
     pub startup_mode: StartupMode,
-    /// Off: closing the last tab leaves a New Tab page in its place.
+    /// Off: closing the last tab leaves a home screen in its place.
     pub close_window_with_last_tab: bool,
     pub homepage_url: String,
     pub show_home_button: bool,
@@ -104,7 +104,7 @@ impl Default for General {
     }
 }
 
-/// Background style of the built-in New Tab page.
+/// The background of the home screen.
 ///
 /// Unknown names in a hand-edited file fall back to `default` instead of
 /// invalidating the whole configuration.
@@ -131,7 +131,7 @@ impl NewTabTheme {
         NewTabTheme::CustomImage,
     ];
 
-    /// The name used in `config.toml` and by the New Tab page.
+    /// The name used in `config.toml` and by the home screen.
     pub fn id(self) -> &'static str {
         match self {
             NewTabTheme::Default => "default",
@@ -154,7 +154,7 @@ impl From<String> for NewTabTheme {
     }
 }
 
-/// Default and upper bound of the dim overlay over a New Tab wallpaper.
+/// Default and upper bound of how much darker the user's own picture is made.
 pub const NEWTAB_DIM_DEFAULT: f32 = 0.35;
 pub const NEWTAB_DIM_MAX: f32 = 0.85;
 
@@ -175,11 +175,9 @@ pub struct Appearance {
     pub newtab_wallpaper_path: Option<String>,
     /// Opacity of the black overlay over the wallpaper, `0.0..=0.85`.
     pub newtab_wallpaper_dim: f32,
-    /// Rows of shortcut tiles on the New Tab page (1 or 2, eight per row).
-    pub newtab_shortcut_rows: u8,
-    /// Show the weather card on the New Tab page (queries Open-Meteo).
+    /// Ask Open-Meteo for the weather, for the widget on the home screen.
     pub newtab_weather_enabled: bool,
-    /// City for the weather card.
+    /// City for the weather.
     pub newtab_weather_city: String,
     pub tab_layout: TabLayout,
     pub vertical_tabs_width: u32,
@@ -191,11 +189,13 @@ pub struct Appearance {
     pub animations: bool,
 }
 
-/// Default weather city and its length cap.
 /// The city the clock is set to: near enough, and nobody has to be asked where the user is.
 fn weather_city_default() -> String {
-    crate::system::time_zone().and_then(|zone| Some(zone.rsplit_once('/')?.1.replace('_', " "))).unwrap_or_else(|| "London".into())
+    // `Etc/UTC` is no place.
+    let zone = crate::system::time_zone().filter(|zone| !zone.starts_with("Etc/"));
+    zone.and_then(|zone| Some(zone.rsplit_once('/')?.1.replace('_', " "))).unwrap_or_else(|| "London".into())
 }
+/// The most characters it may have.
 pub const NEWTAB_WEATHER_CITY_MAX: usize = 80;
 
 impl Default for Appearance {
@@ -208,7 +208,6 @@ impl Default for Appearance {
             newtab_theme: NewTabTheme::Default,
             newtab_wallpaper_path: None,
             newtab_wallpaper_dim: NEWTAB_DIM_DEFAULT,
-            newtab_shortcut_rows: 1,
             newtab_weather_enabled: false,
             newtab_weather_city: weather_city_default(),
             tab_layout: TabLayout::Island,
@@ -432,7 +431,6 @@ impl Config {
         }
         let appearance = &mut self.appearance;
         appearance.newtab_wallpaper_dim = clamp_dim(appearance.newtab_wallpaper_dim);
-        appearance.newtab_shortcut_rows = appearance.newtab_shortcut_rows.clamp(1, 2);
         let city: String = appearance.newtab_weather_city.trim().chars().take(NEWTAB_WEATHER_CITY_MAX).collect();
         appearance.newtab_weather_city = if city.is_empty() { weather_city_default() } else { city };
         appearance.newtab_wallpaper_path = appearance.newtab_wallpaper_path.take().filter(|p| !p.trim().is_empty());

@@ -163,6 +163,8 @@ impl App {
 pub fn draw_glass(ui: &AppWindow, glass: &Glass) {
     let scale = ui.window().scale_factor();
     glass.panes_are_at(ui.get_page_x() * scale, ui.get_page_y() * scale);
+    let home = ui::Home::get(ui);
+    glass.wall_is_at([home.get_wall_x(), home.get_wall_y(), home.get_wall_width(), home.get_wall_height()].map(|v| v * scale));
     take_colours(ui, glass);
     let mut wait = glass.colours_due().filter(|_| shows_one_page(ui));
     if let Some(detail) = glass.detail.get() {
@@ -245,7 +247,7 @@ fn draw_part(ui: &AppWindow, glass: &Glass, part: Part, detail: Detail) -> Optio
             Part::Island => island.get_dark(),
         },
         veil,
-        turn: ui.get_turning().then(|| {
+        turn: ui.get_glass_turning().then(|| {
             [[ui.get_turn_old_x(), ui.get_turn_old_y()], [ui.get_turn_new_x(), ui.get_turn_new_y()]].map(|at| at.map(|v| v * scale))
         }),
         surface,

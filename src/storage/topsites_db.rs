@@ -1,5 +1,5 @@
-//! New Tab shortcuts: pinned tiles (`newtab_pins`, one row per grid slot) and
-//! hosts the user removed from the frequently-visited fill (`newtab_hidden`).
+//! What the home screen begins with (`newtab_pins`: the shortcuts of older versions and a few well-known
+//! sites, read once by `app/home/store.rs`), and the hosts that it must not suggest (`newtab_hidden`).
 //! The frequent sites themselves come from `history`.
 
 use anyhow::Result;
@@ -115,9 +115,16 @@ impl Database {
         })
     }
 
-    pub fn unpin(&self, slot: usize) -> Result<()> {
-        self.conn.execute("DELETE FROM newtab_pins WHERE slot = ?1", params![slot as i64])?;
-        Ok(())
+    /// Has a page of exactly this host been opened, as far as the history goes?
+    pub fn was_visited(&self, host: &str) -> Result<bool> {
+        // `0` follows `/`.
+        let mut stmt = self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM history WHERE url >= ?1 AND url < ?2)")?;
+        for scheme in ["https", "http"] {
+            if stmt.query_row(params![format!("{scheme}://{host}/"), format!("{scheme}://{host}0")], |r| r.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn hide_host(&self, host: &str) -> Result<()> {
@@ -179,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn pins_upsert_move_and_unpin() {
+    fn pins_upsert_and_move() {
         let db = Database::open_in_memory().unwrap();
         db.set_pin(0, "https://a.test/", "A").unwrap();
         db.set_pin(3, "https://b.test/", "B").unwrap();
@@ -193,8 +200,6 @@ mod tests {
         assert_eq!(pins.iter().map(|p| p.slot).collect::<Vec<_>>(), [0, 5]);
         assert_eq!(pins[1].title, "B2");
 
-        db.unpin(0).unwrap();
-        assert_eq!(db.pins().unwrap().iter().map(|p| p.slot).collect::<Vec<_>>(), [5]);
         assert!(db.set_pin(16, "https://x.test/", "").is_err());
     }
 
@@ -206,12 +211,19 @@ mod tests {
         assert_eq!(pins.len(), DEFAULT_PINS.len());
         assert_eq!(pins[0].url, DEFAULT_PINS[0].0);
         assert!(pins.iter().all(|p| site_host(&p.url).is_some() && !p.title.is_empty()));
-        // Removing a tile (or all of them) does not bring the defaults back.
-        for pin in &pins {
-            db.unpin(pin.slot).unwrap();
-        }
+        // Without them they do not come back.
+        db.retire_default_pins().unwrap();
         assert!(!db.seed_default_pins().unwrap());
         assert!(db.pins().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_visited_host_is_known_by_its_whole_name() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_visit("https://www.site.test/a?b", "").unwrap();
+        db.record_visit("http://plain.test/", "").unwrap();
+        assert!(db.was_visited("www.site.test").unwrap() && db.was_visited("plain.test").unwrap());
+        assert!(!db.was_visited("site.test").unwrap() && !db.was_visited("www.site.tes").unwrap());
     }
 
     #[test]

@@ -5,10 +5,11 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use image::RgbaImage;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use super::{App, on_view};
-use crate::cef_engine::ViewId;
+use crate::cef_engine::{self, ViewId};
 use crate::services;
 use crate::storage::db::now;
 use crate::system::{favicons, tab_icons};
@@ -88,9 +89,9 @@ impl App {
 
     /// The page advertised its icons.
     pub(super) fn favicon_urls(&self, view: ViewId, urls: &[String]) {
-        let ranked = tab_icons::rank_icon_urls(urls);
-        if !ranked.is_empty() {
-            self.request_icon(view, ranked);
+        let (ranked, vector) = (tab_icons::rank_icon_urls(urls), tab_icons::vector_icon(urls));
+        if !ranked.is_empty() || vector.is_some() {
+            self.request_icon(view, ranked, vector);
         }
     }
 
@@ -103,16 +104,18 @@ impl App {
             }
         });
         if let Some(url) = candidate {
-            self.request_icon(view, vec![url]);
+            self.request_icon(view, vec![url], None);
         }
     }
 
-    fn request_icon(&self, view: ViewId, candidates: Vec<String>) {
-        let mut page = String::new();
-        let first = candidates[0].clone();
+    /// The first of `candidates` that can be used, else `vector`, which Chromium draws.
+    fn request_icon(&self, view: ViewId, candidates: Vec<String>, vector: Option<String>) {
+        let (mut page, mut shown) = (String::new(), None);
+        let Some(first) = candidates.first().or(vector.as_ref()).cloned() else { return };
         self.tab_of(view, |t| {
             page.clone_from(&t.url);
-            t.icon_url = Some(first);
+            shown = t.view.clone();
+            t.icon_url = Some(first.clone());
             t.icon_pending = t.icon.is_none();
         });
         let Some(origin) = tab_icons::origin_of(&page) else { return };
@@ -120,24 +123,32 @@ impl App {
         self.sync_tabs();
         services::get().runtime.spawn(async move {
             let stored = services::db().favicon(&origin).ok().flatten();
-            if stored.is_some_and(|s| s.icon_url == candidates[0] && !is_stale(s.fetched_at, now())) {
+            if stored.is_some_and(|s| s.icon_url == first && !is_stale(s.fetched_at, now())) {
                 on_view(view, move |app| app.icon_settled(view, &origin));
                 return;
             }
+            let mut found = None;
             for url in candidates.iter().take(tab_icons::MAX_ATTEMPTS) {
-                let Ok(Ok(rgba)) = tokio::time::timeout(ATTEMPT, tab_icons::fetch(url, &host)).await else { continue };
-                if let Err(err) = services::db().put_favicon(&origin, url, &rgba) {
-                    eprintln!("caliburn: cannot store the icon of {origin}: {err}");
+                if let Ok(Ok(rgba)) = tokio::time::timeout(ATTEMPT, tab_icons::fetch(url, &host)).await {
+                    let icon = RgbaImage::from_raw(tab_icons::SIZE, tab_icons::SIZE, rgba.clone());
+                    found = icon.map(|icon| (url, rgba, icon));
+                    break;
                 }
-                // The New Tab page and bookmarks read the same icon from the file cache.
-                if let Some(png) = tab_icons::encode_png(&rgba) {
-                    let host = host.clone();
-                    drop(tokio::task::spawn_blocking(move || favicons::store(&favicons::cache_dir(), &host, &png)).await);
-                }
-                on_view(view, move |app| app.icon_ready(view, &origin, &rgba));
-                return;
             }
-            on_view(view, move |app| app.icon_settled(view, &origin));
+            if let (None, Some(url), Some(shown)) = (&found, &vector, &shown)
+                && let Some(icon) = cef_engine::icon::draw(shown, url, &page).await
+                && let Ok(rgba) = tab_icons::fit(&icon)
+            {
+                found = Some((url, rgba, icon));
+            }
+            let Some((url, rgba, icon)) = found else { return on_view(view, move |app| app.icon_settled(view, &origin)) };
+            // Under the address that is looked at first the next time.
+            if let Err(err) = services::db().put_favicon(&origin, if vector.as_ref() == Some(url) { &first } else { url }, &rgba) {
+                eprintln!("caliburn: cannot store the icon of {origin}: {err}");
+            }
+            // The home screen and bookmarks read the same icon from the file cache.
+            drop(tokio::task::spawn_blocking(move || favicons::store(&favicons::cache_dir(), &host, &icon)).await);
+            on_view(view, move |app| app.icon_ready(view, &origin, &rgba));
         });
     }
 
@@ -153,9 +164,10 @@ impl App {
             }
         });
         let Some(host) = host else { return };
-        let known = self.icons.borrow_mut().insert(host, Some(icon)).flatten().is_some();
+        let known = self.icons.borrow_mut().insert(host.clone(), Some(icon)).flatten().is_some();
         if !known {
             self.refresh_bookmarks();
+            self.icon_is_there(&host);
         }
         self.sync_tabs();
     }

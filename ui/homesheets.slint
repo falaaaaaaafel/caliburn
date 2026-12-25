@@ -1,0 +1,231 @@
+// The two sheets of the home screen: the widgets to choose from, and the backgrounds.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Icon, Motion, Presence } from "theme.slint";
+import { Home, HomeItem, HomeKind, GalleryEntry } from "homestate.slint";
+import { Panel, Wallpaper } from "home.slint";
+import { WidgetFace } from "widgets.slint";
+
+component Action inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> filled;
+    callback clicked();
+    width: row.preferred-width;
+    height: 38px;
+    border-radius: 19px;
+    background: root.filled ? Home.accent : Home.ink.with-alpha(ta.has-hover ? 0.20 : 0.12);
+    animate background { duration: Motion.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    row := HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        if root.icon != "": Icon { y: (parent.height - self.height) / 2; icon: root.icon; size: 18px; tint: root.filled ? Home.on-accent : Home.ink; }
+        Text { text: root.text; vertical-alignment: center; font-size: 14px; font-weight: 600; color: root.filled ? Home.on-accent : Home.ink; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// How dark the user's own picture is.
+component Darkness inherits Rectangle {
+    in property <float> value;
+    in property <float> most: 0.85;
+    private property <bool> dragged;
+    private property <float> wish;
+    private property <float> at: root.dragged ? root.wish : clamp(root.value / root.most, 0, 1);
+    function follow() { root.wish = clamp((ta.mouse-x - 10px) / max(1px, root.width - 20px), 0, 1); }
+    height: 38px;
+    accessible-role: slider;
+    accessible-label: "Darken the picture";
+    accessible-value: round(root.at * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 10;
+    accessible-action-increment => { Home.choose-dim(min(root.most, root.value + root.most / 10)); }
+    accessible-action-decrement => { Home.choose-dim(max(0, root.value - root.most / 10)); }
+    Rectangle { x: 10px; width: parent.width - 20px; height: 4px; border-radius: 2px; background: Home.ink.with-alpha(0.22); }
+    Rectangle { x: 10px; width: (parent.width - 20px) * root.at; height: 4px; border-radius: 2px; background: Home.accent; }
+    Rectangle {
+        x: (parent.width - 20px) * root.at;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: #ffffff;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000050;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        moved => { root.follow(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.follow();
+                root.dragged = true;
+            } else if (event.kind != PointerEventKind.move && root.dragged) {
+                root.dragged = false;
+                Home.choose-dim(root.wish * root.most);
+            }
+        }
+    }
+}
+
+component Sheet inherits Rectangle {
+    in property <float> t;
+    in property <length> wide;
+    in property <length> high;
+    in property <string> title;
+    in property <length> at-x;
+    in property <length> at-y;
+    Rectangle { background: #000000.with-alpha(0.34 * root.t); }
+    TouchArea { clicked => { Home.do("close-sheet", 0); } scroll-event => { accept } }
+    body := Rectangle {
+        width: min(root.wide, root.width - 32px);
+        height: min(root.high, root.height - 32px);
+        y: (parent.height - self.height) * 0.42 + (1 - root.t) * 24px;
+        opacity: root.t;
+        TouchArea { scroll-event => { accept } }
+        Panel { width: 100%; height: 100%; round: 28px; lifted: true; at-x: root.at-x + body.x; at-y: root.at-y + (root.height - body.height) * 0.42; }
+        Text { x: 24px; y: 20px; text: root.title; font-size: Theme.title-lg; font-weight: 600; color: Home.ink; }
+        Rectangle {
+            x: parent.width - 52px;
+            y: 16px;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: Home.ink.with-alpha(close.has-hover ? 0.20 : 0.12);
+            accessible-role: button;
+            accessible-label: "Close";
+            accessible-action-default => { Home.do("close-sheet", 0); }
+            Icon { icon: Icons.close; size: 18px; tint: Home.ink; }
+            close := TouchArea { mouse-cursor: pointer; clicked => { Home.do("close-sheet", 0); } }
+        }
+        Rectangle { x: 0px; y: 64px; width: parent.width; height: parent.height - 64px; clip: true; @children }
+    }
+}
+
+component Gallery inherits Rectangle {
+    in-out property <int> chosen <=> Home.gallery-row;
+    private property <GalleryEntry> entry: Home.gallery[root.chosen];
+    // As large as it was chosen, if this widget comes in that size.
+    in-out property <int> wish <=> Home.gallery-size;
+    private property <int> size: root.wish == 1 && root.entry.small ? 1 : root.wish == 3 && root.entry.large ? 3 : root.entry.medium ? 2 : 1;
+    private property <length> cell: min(96px, (root.height - 190px) / 4);
+    ScrollView {
+        x: 12px;
+        y: 0px;
+        width: 208px;
+        height: parent.height - 12px;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            alignment: start;
+            for entry[i] in Home.gallery: Rectangle {
+                height: 36px;
+                border-radius: 12px;
+                background: i == root.chosen ? Home.ink.with-alpha(0.16) : Home.ink.with-alpha(row.has-hover ? 0.08 : 0);
+                animate background { duration: Motion.fast; easing: ease-out; }
+                accessible-role: list-item;
+                accessible-label: entry.name;
+                accessible-item-selected: i == root.chosen;
+                accessible-action-default => { root.chosen = i; }
+                Text { x: 14px; width: parent.width - 28px; text: entry.name; font-size: 14px; font-weight: i == root.chosen ? 600 : 500; color: Home.ink; overflow: elide; }
+                row := TouchArea { mouse-cursor: pointer; clicked => { root.chosen = i; } }
+            }
+        }
+    }
+    Rectangle { x: 228px; y: 0px; width: 1px; height: parent.height - 24px; background: Home.line; }
+    VerticalLayout {
+        x: 229px;
+        width: parent.width - 229px;
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-bottom: 20px;
+        spacing: 12px;
+        Rectangle {
+            vertical-stretch: 1;
+            preview := Rectangle {
+                width: (root.size == 1 ? 2 : 4) * root.cell - 16px;
+                height: (root.size == 3 ? 4 : 2) * root.cell - 16px;
+                animate width, height { duration: Motion.glide; easing: Motion.calm; }
+                Rectangle { border-radius: 22px; background: Home.ink.with-alpha(0.07); border-width: 1px; border-color: Home.line; }
+                WidgetFace { width: 100%; height: 100%; u: root.cell / 96; live: false; item: { kind: root.entry.kind, size: root.size, title: root.entry.name }; }
+                // Only to be looked at.
+                TouchArea { }
+            }
+        }
+        Text { height: 40px; text: root.entry.about; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; font-size: 13px; color: Home.ink-soft; }
+        HorizontalLayout {
+            height: 38px;
+            spacing: 6px;
+            for choice in [{ size: 1, name: "Small", there: root.entry.small }, { size: 2, name: "Medium", there: root.entry.medium }, { size: 3, name: "Large", there: root.entry.large }]: Rectangle {
+                width: choice.there ? 78px : 0px;
+                visible: choice.there;
+                border-radius: 19px;
+                border-width: root.size == choice.size ? 2px : 1px;
+                border-color: root.size == choice.size ? Home.ink : Home.line;
+                background: Home.ink.with-alpha(pick.has-hover ? 0.10 : 0);
+                accessible-role: radio-button;
+                accessible-label: choice.name;
+                accessible-checked: root.size == choice.size;
+                accessible-action-default => { root.wish = choice.size; }
+                Text { text: choice.name; font-size: 13px; font-weight: 600; color: Home.ink; }
+                pick := TouchArea { mouse-cursor: pointer; clicked => { root.wish = choice.size; } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Action { text: "Add widget"; icon: Icons.add; filled: true; clicked => { Home.add(root.entry.kind, root.size); } }
+        }
+    }
+}
+
+component Backgrounds inherits VerticalLayout {
+    padding: 24px;
+    padding-top: 4px;
+    spacing: 18px;
+    private property <length> tile: (self.width - 48px - 2 * 14px) / 3;
+    Rectangle {
+        height: 2 * (root.tile * 0.6 + 34px);
+        for theme[i] in Home.themes: Rectangle {
+            x: mod(i, 3) * (root.tile + 14px);
+            y: floor(i / 3) * (root.tile * 0.6 + 34px);
+            width: root.tile;
+            height: root.tile * 0.6 + 34px;
+            private property <bool> chosen: Home.theme == theme.id;
+            accessible-role: radio-button;
+            accessible-label: theme.name;
+            accessible-checked: self.chosen;
+            accessible-action-default => { Home.choose-theme(theme.id); }
+            Rectangle {
+                y: 0px;
+                height: root.tile * 0.6;
+                border-radius: 14px;
+                clip: true;
+                background: Home.layer;
+                Image { width: 100%; height: 100%; source: theme.picture; image-fit: cover; }
+                if theme.id == "custom" && !Home.has-picture: Icon { icon: Icons.folder; size: 28px; tint: Home.ink; }
+            }
+            Rectangle { y: 0px; height: root.tile * 0.6; border-radius: 14px; border-width: parent.chosen ? 3px : 1px; border-color: parent.chosen ? Home.accent : Home.line; background: #ffffff.with-alpha(pick.has-hover ? 0.10 : 0); }
+            Text { y: root.tile * 0.6 + 6px; height: 18px; text: theme.name; font-size: 13px; font-weight: parent.chosen ? 700 : 500; color: Home.ink; }
+            pick := TouchArea { mouse-cursor: pointer; clicked => { Home.choose-theme(theme.id); } }
+        }
+    }
+    HorizontalLayout {
+        height: 38px;
+        spacing: 14px;
+        Action { text: Home.has-picture ? "Another picture…" : "Your own picture…"; icon: Icons.folder; clicked => { Home.do("choose-picture", 0); } }
+        if Home.has-picture: Action { text: "Remove"; accessible-label: "Remove your picture"; icon: Icons.delete; clicked => { Home.do("remove-picture", 0); } }
+        if Home.theme == "custom": Text { text: "Darker"; vertical-alignment: center; font-size: 13px; font-weight: 600; color: Home.ink; }
+        if Home.theme == "custom": Darkness { horizontal-stretch: 1; value: Home.dim; }
+        if Home.theme != "custom": Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+export component HomeSheets inherits Rectangle {
+    in property <length> at-x;
+    in property <length> at-y;
+    gallery := Presence { open: Home.sheet == 1; }
+    backgrounds := Presence { open: Home.sheet == 2; }
+    if gallery.live: Sheet { t: gallery.t; title: "Widgets"; wide: 760px; high: 600px; at-x: root.at-x; at-y: root.at-y; Gallery { width: 100%; height: 100%; } }
+    if backgrounds.live: Sheet { t: backgrounds.t; title: "Background"; wide: 620px; high: 64px + 2 * ((620px - 76px) / 3 * 0.6 + 34px) + 84px; at-x: root.at-x; at-y: root.at-y; Backgrounds { width: 100%; height: 100%; } }
+}

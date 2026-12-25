@@ -16,6 +16,7 @@ pub mod client;
 pub mod cookies;
 pub mod drag;
 pub mod history;
+pub mod icon;
 pub mod input;
 pub mod insecure;
 pub mod nss;

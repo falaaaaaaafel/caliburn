@@ -25,7 +25,7 @@ impl Backdrop {
                 // One cell more on the left and at the top.
                 let (x, y) = (stage.x + (column - 1) * SHRINK, stage.y + (row - 1) * SHRINK);
                 // The pane further right counts from where it starts.
-                let page = pages.iter().rev().find(|p| p.x <= (x + SHRINK / 2) as f32).or(pages.first());
+                let page = pages.iter().rev().find(|p| p.left <= (x + SHRINK / 2) as f32).or(pages.first());
                 pixels.push(page.and_then(|p| average(p, x, y)).unwrap_or(empty));
             }
         }
@@ -71,8 +71,15 @@ fn average(page: &Page, x: i32, y: i32) -> Option<[f32; 3]> {
     if width == 0 || height == 0 {
         return None;
     }
-    let (x, y) = (x - page.x.round() as i32, y - page.y.round() as i32);
     let pixels = buffer.as_slice();
+    if page.wallpaper {
+        // A cell is about one of its pixels.
+        let at = |v: i32, start: f32, shown: f32, pixels: i32| ((v as f32 + SHRINK as f32 / 2.0 - start) / shown.max(1.0) * pixels as f32) as i32;
+        let (column, row) = (at(x, page.x, page.width, width), at(y, page.y, page.height, height));
+        let pixel = pixels[(row.clamp(0, height - 1) * width + column.clamp(0, width - 1)) as usize];
+        return Some([pixel.r, pixel.g, pixel.b].map(|v| f32::from(v) / 255.0));
+    }
+    let (x, y) = (x - page.x.round() as i32, y - page.y.round() as i32);
     let mut sum = [0u32; 3];
     // Every second pixel of every second row will do.
     for row in (0..SHRINK).step_by(2) {
@@ -203,7 +210,7 @@ mod tests {
     fn page(color: Rgba8Pixel) -> Page {
         let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(640, 480);
         buffer.make_mut_slice().fill(color);
-        Page { frame: Frame::Pixels(buffer), x: 0.0, y: 0.0 }
+        Page::new(Frame::Pixels(buffer), 0.0, 0.0)
     }
 
     fn pixel(picture: &Image, stage: Stage, x: i32, y: i32) -> Rgba8Pixel {

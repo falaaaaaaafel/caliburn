@@ -18,12 +18,12 @@ mod favicon;
 pub mod file_drag;
 mod glass;
 mod hid;
+mod home;
 mod input;
 mod island;
 pub mod internal;
 mod logins;
 mod menus;
-mod newtab;
 mod omnibox;
 pub mod passwords;
 mod prompts;
@@ -129,6 +129,7 @@ pub struct App {
     last_view: RefCell<Option<surface::Surface>>,
     turned: RefCell<VecDeque<Option<surface::Surface>>>,
     glass: Rc<glass::Glass>,
+    home: home::Desk,
     reading: Cell<bar::Reading>,
     /// When the page in front was last asked what it has at the bottom.
     asked_bottom: Cell<Option<std::time::Instant>>,
@@ -265,6 +266,7 @@ pub fn create(services: &'static Services, start: Start) -> Result<()> {
         last_view: RefCell::default(),
         turned: RefCell::default(),
         glass: Rc::default(),
+        home: home::Desk::default(),
         reading: Cell::default(),
         asked_bottom: Cell::default(),
         logins: RefCell::default(),
@@ -396,6 +398,7 @@ impl App {
             }
         }
         self.connect_ui();
+        self.connect_home();
         self.apply_config(&self.services.config());
         match &self.app {
             Some(app) => {
@@ -476,7 +479,7 @@ impl App {
             self.open_typed(&url);
         }
         self.show_panes();
-        let start_page = self.strip.borrow().active_tab().is_some_and(|t| t.url.starts_with("caliburn://newtab"));
+        let start_page = self.strip.borrow().active_tab().is_some_and(Tab::is_home);
         if start_page { self.ui.invoke_focus_omnibox() } else { self.ui.invoke_focus_page() }
         if !self.is_app() {
             self.start_sleep_timer();
@@ -492,8 +495,9 @@ impl App {
         self.strip.borrow().tabs.iter().filter_map(|t| t.view.clone()).collect()
     }
 
+    /// The page in front; none if that is the home screen.
     fn active_view(&self) -> Option<View> {
-        self.strip.borrow().active_tab().and_then(|t| t.view.clone())
+        self.strip.borrow().active_tab().filter(|t| !t.is_home()).and_then(|t| t.view.clone())
     }
 
     /// The view the keyboard belongs to.
@@ -567,6 +571,7 @@ impl App {
         self.choose_glass(config.appearance.glass);
         shell.set_home_button(config.general.show_home_button);
         shell.set_bookmarks_bar(config.general.show_bookmarks_bar);
+        self.home_look_changed();
     }
 
     /// Called after the settings were saved.
@@ -895,6 +900,7 @@ impl App {
         }
         // The browser window's state is the session; `is_app` windows have none.
         self.save_session();
+        self.save_home();
         self.save_geometry();
         if !self.is_app() {
             let ratio = self.shell().get_split_ratio();
@@ -994,7 +1000,7 @@ impl App {
                         pinned: tab.pinned,
                         muted: tab.muted,
                         audible: tab.view.as_ref().is_some_and(|v| self.services.media.is_audible(v.id)),
-                        sleeping: tab.view.is_none() && id != strip.active,
+                        sleeping: tab.view.is_none() && id != strip.active && !tab.is_home(),
                         grouped: tab.group.is_some(),
                         group_color: color(tab.group),
                         fresh: self.entering.borrow().contains(&id),
@@ -1047,6 +1053,7 @@ impl App {
         if self.cards.is_open() {
             self.deal_cards();
         }
+        self.count_tabs();
         self.sync_recordings();
         if !self.is_app() {
             self.services.extensions.set_tabs(infos);
@@ -1064,14 +1071,17 @@ impl App {
                 tab: t.id,
                 url: address::display(&t.url).into(),
                 loading: t.loading,
-                can_back: t.back,
+                can_back: t.back || t.is_opening(),
                 can_forward: t.forward,
                 crashed: t.crashed,
                 docked: t.docked,
                 cursor: MouseCursorInner::BuiltIn(t.cursor),
+                home: t.shows_home(),
+                splash: t.cover == strip::Cover::Icon,
             })
             .collect();
         let focused = ids.iter().position(|id| *id == strip.active).unwrap_or(0) as i32;
+        let home = !self.is_app() && panes.len() == 1 && panes[0].home;
         let shell = self.shell();
         if let Some(tab) = strip.active_tab() {
             let shown = address::shown(&tab.url);
@@ -1092,7 +1102,7 @@ impl App {
             shell.set_secure(url.starts_with("https://") && certificate == Some(true) && !refused);
             shell.set_insecure(url.starts_with("http://") && !crate::sites::is_this_computer(&services::host_of(url)) || refused);
             shell.set_refused(refused);
-            shell.set_can_back(tab.back);
+            shell.set_can_back(tab.back || tab.is_opening());
             shell.set_can_forward(tab.forward);
             shell.set_loading(tab.loading);
             shell.set_progress(tab.progress);
@@ -1115,6 +1125,7 @@ impl App {
         }
         drop(strip);
         self.sync_alarm();
+        self.home_shown(panes.iter().any(|p| p.home), home);
         update_model(&self.panes, panes);
         shell.set_focused_pane(focused);
         let title = self.window_title();
@@ -1149,6 +1160,7 @@ impl App {
         shell.set_downloads_active(running as i32);
         shell.set_downloads_progress(progress);
         shell.set_downloads_speed(if speed > 0 { format!("{}/s", crate::downloads::bytes(speed)) } else { String::new() }.into());
+        self.home_downloads_changed();
         if shell.get_popover() != Popover::Downloads {
             return;
         }

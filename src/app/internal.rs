@@ -1,10 +1,12 @@
-//! The files behind `caliburn://newtab, settings, history, …`.
+//! The files behind `caliburn://settings, history, …`. `caliburn://newtab` is none of them: the home screen
+//! (`home`) is drawn by Caliburn itself.
 
 use serde_json::json;
 
-use super::{capture, newtab};
+use super::capture;
 use crate::cef_engine::pages::{self, Response};
 use crate::services;
+use crate::system::favicons;
 
 const PAGES: [(&str, &str, &str); 10] = [
     ("settings", "Settings", include_str!("../../ui/pages/settings.js")),
@@ -21,8 +23,6 @@ const PAGES: [(&str, &str, &str); 10] = [
 const COMMON_CSS: &str = include_str!("../../ui/pages/common.css");
 const COMMON_JS: &str = include_str!("../../ui/pages/common.js");
 const IMPORT_JS: &str = include_str!("../../ui/pages/import.js");
-const NEWTAB_HTML: &str = include_str!("../../ui/pages/newtab.html");
-const NEWTAB_JS: &str = include_str!("../../ui/pages/newtab.js");
 const LOGO: &str = include_str!("../../assets/icons/caliburn.svg");
 
 const HTML: &str = "text/html";
@@ -43,14 +43,20 @@ fn accent_css() -> String {
     let (light_surfaces, dark_surfaces) = crate::palette::surfaces_from_seed(&seed);
     let hex = |c: slint::Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
     let rules = |a, surfaces: crate::palette::Surfaces, is_light| -> String {
-        let accent: String = newtab::accent(a)
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, color)| format!("--{}:{};", name.replace('_', "-"), color.as_str().unwrap_or_default()))
-            .collect();
+        let accent = |a: &crate::palette::Accent| -> String {
+            [
+                ("primary", a.primary),
+                ("on-primary", a.on_primary),
+                ("primary-container", a.primary_container),
+                ("on-primary-container", a.on_primary_container),
+                ("secondary-container", a.secondary_container),
+                ("on-secondary-container", a.on_secondary_container),
+            ]
+            .map(|(name, color)| format!("--{name}:{};", hex(color)))
+            .concat()
+        };
         let neutrals: String = surfaces.page_vars(is_light).iter().map(|(name, color)| format!("--{name}:{};", hex(*color))).collect();
-        accent + &neutrals
+        accent(a) + &neutrals
     };
     format!(
         ":root{{{}}}@media (prefers-color-scheme: dark){{:root{{{}}}}}",
@@ -62,15 +68,7 @@ fn accent_css() -> String {
 pub fn page(host: &str, path: &str, url: &str) -> Response {
     let token = &pages::token_for(&services::get().secret, host);
     if path == "icon" {
-        return newtab::icon_response(&pages::query(url, "host").unwrap_or_default());
-    }
-    if host == "newtab" {
-        return match path {
-            "" => Response::new(HTML, NEWTAB_HTML.replace("__TOKEN__", token).replace("__LOGO__", LOGO)),
-            "newtab.js" => Response::new(JS, NEWTAB_JS),
-            "wallpaper" => newtab::wallpaper_response(),
-            _ => Response::error(404, "not found"),
-        };
+        return icon_response(&pages::query(url, "host").unwrap_or_default());
     }
     let Some((name, title, script)) = PAGES.iter().find(|(name, ..)| *name == host) else {
         return missing();
@@ -88,6 +86,15 @@ pub fn page(host: &str, path: &str, url: &str) -> Response {
             None => Response::json(&json!({ "gone": true })),
         },
         _ => Response::error(404, "not found"),
+    }
+}
+
+/// The cached icon of a site.
+fn icon_response(host: &str) -> Response {
+    let bytes = favicons::cached_bytes(&favicons::cache_dir(), &host.to_ascii_lowercase());
+    match bytes.as_deref().and_then(favicons::sniff) {
+        Some((mime, _)) => Response::new(mime, bytes.unwrap_or_default()),
+        None => Response::error(404, "no icon"),
     }
 }
 

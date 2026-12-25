@@ -9,6 +9,7 @@ use super::{App, initial, later, model, on_ui_thread};
 use crate::cef_engine::view::{Geometry, ViewKind};
 use crate::cef_engine::{View, ViewId};
 use crate::extensions::crx::{self, Info};
+use crate::system::pictures;
 use crate::ui::{ExtensionButton, Frame, Popover};
 use slint::ComponentHandle;
 
@@ -41,7 +42,7 @@ impl App {
                     if let Some(icon) = self.extension_icons.borrow().get(&key) {
                         return Some(icon.clone());
                     }
-                    let icon = slint::Image::load_from_path(path).ok()?;
+                    let icon = pictures::to_slint(&pictures::within(pictures::decode(&std::fs::read(path).ok()?)?, 128));
                     self.extension_icons.borrow_mut().insert(key, icon.clone());
                     Some(icon)
                 });
@@ -67,10 +68,11 @@ impl App {
         if was_open {
             return;
         }
+        self.give_home_a_page();
         match entry.popup_url() {
             Some(url) => {
                 let geometry = Geometry { width: 360, height: 200, scale: self.ui.window().scale_factor() };
-                let view = View::open(ViewKind::ExtensionPopup, &url, geometry, self.id);
+                let view = View::open(ViewKind::ExtensionPopup, &url, geometry, self.id, false);
                 *self.popup.borrow_mut() = Some(view);
                 self.popup_size(360, 200);
                 self.shell().set_popover(Popover::Extension);
@@ -78,6 +80,18 @@ impl App {
                 self.measure_popup();
             }
             None => self.services.extensions.click(id),
+        }
+    }
+
+    /// An extension asks Chromium for the tab in front. The home screen needs none of Chromium's, so it
+    /// gets an empty one, out of sight.
+    fn give_home_a_page(&self) {
+        let (width, height) = self.sizes.get()[0];
+        let geometry = Geometry { width: width as i32, height: height as i32, scale: self.ui.window().scale_factor() };
+        let mut strip = self.strip.borrow_mut();
+        let active = strip.active;
+        if let Some(tab) = strip.get_mut(active).filter(|tab| tab.is_home() && tab.view.is_none()) {
+            tab.view = Some(View::open(ViewKind::Tab, crate::cef_engine::history::home(), geometry, self.id, true));
         }
     }
 

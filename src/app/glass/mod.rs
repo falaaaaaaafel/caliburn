@@ -160,20 +160,57 @@ struct Page {
     frame: Frame,
     x: f32,
     y: f32,
+    /// How large its picture is shown.
+    width: f32,
+    height: f32,
+    /// Where its pane starts. The wallpaper of the home screen reaches beyond that.
+    left: f32,
+    top: f32,
+    wallpaper: bool,
+}
+
+impl Page {
+    fn new(frame: Frame, x: f32, y: f32) -> Self {
+        let (width, height) = frame.size();
+        Self { frame, x, y, width: width as f32, height: height as f32, left: x, top: y, wallpaper: false }
+    }
+
+    /// The wallpaper fills `wall` (x, y, width, height), as `image-fit: cover` does it.
+    fn wallpaper(frame: Frame, left: f32, top: f32, wall: [f32; 4]) -> Self {
+        let mut page = Self { wallpaper: true, ..Self::new(frame, left, top) };
+        page.hang(wall);
+        page
+    }
+
+    fn hang(&mut self, [x, y, width, height]: [f32; 4]) {
+        let (w, h) = self.frame.size();
+        let scale = (width / w.max(1) as f32).max(height / h.max(1) as f32);
+        (self.width, self.height) = (w as f32 * scale, h as f32 * scale);
+        (self.x, self.y) = (x + (width - self.width) / 2.0, y + (height - self.height) / 2.0);
+    }
+
+    fn move_by(&mut self, x: f32, y: f32) {
+        (self.x, self.left) = (self.x + x, self.left + x);
+        (self.y, self.top) = (self.y + y, self.top + y);
+    }
+
+    /// May the graphics card have it? The wallpaper is small, and the same for a long time.
+    fn is_texture(&self) -> bool {
+        self.wallpaper || matches!(self.frame, Frame::Texture { .. })
+    }
 }
 
 /// The pages behind the stage while the old one makes room for the new one, from left to right.
 fn turned(turn: [[f32; 2]; 2], mut old: Page, mut new: Page, stage: Stage) -> Vec<Page> {
     for (page, [x, y]) in [&mut old, &mut new].into_iter().zip(turn) {
-        page.x += x;
-        page.y += y;
+        page.move_by(x, y);
     }
     if turn[0][0] != turn[1][0] {
-        return if old.x < new.x { vec![old, new] } else { vec![new, old] };
+        return if old.left < new.left { vec![old, new] } else { vec![new, old] };
     }
     // One lies on the other: the one that is still or already lower than its place is on top.
     let (top, under) = if turn[1][1] > 0.0 { (new, old) } else { (old, new) };
-    vec![if top.y < stage.y as f32 { top } else { under }]
+    vec![if top.top < stage.y as f32 { top } else { under }]
 }
 
 /// The part of the window the picture covers, in whole pixels.
@@ -264,6 +301,8 @@ pub struct Glass {
     pub clock: slint::Timer,
     /// Where the panes were when their pages were set.
     origin: Cell<(f32, f32)>,
+    /// Where the home screen's wallpaper is: x, y, width and height.
+    wall: Cell<[f32; 4]>,
 }
 
 impl Glass {
@@ -285,9 +324,30 @@ impl Glass {
     /// The newest frame of a pane, where the pane is, and the part of the frame that is new, as
     /// x, y, width and height (`None`: all of it). A video further up is no reason to draw glass.
     pub fn set_page(&self, pane: usize, page: Option<(Frame, f32, f32)>, painted: Option<[f32; 4]>) {
+        self.put(pane, page.map(|(frame, x, y)| Page::new(frame, x, y)), painted);
+    }
+
+    /// The pane that starts at (`left`, `top`) shows the home screen, or one of its icons growing: `picture`.
+    pub fn set_wallpaper(&self, pane: usize, picture: Frame, left: f32, top: f32) {
+        self.put(pane, Some(Page::wallpaper(picture, left, top, self.wall.get())), None);
+    }
+
+    /// The wallpaper is there now. It stays when the strip above the pages goes.
+    pub fn wall_is_at(&self, wall: [f32; 4]) {
+        if self.wall.replace(wall) == wall {
+            return;
+        }
+        let mut pages = self.pages.borrow_mut();
+        let papers = pages.iter_mut().flatten().filter(|p| p.wallpaper).map(|p| p.hang(wall)).count();
+        if papers > 0 {
+            self.pieces.iter().for_each(Piece::page_changed);
+            self.frames.set(self.frames.get() + 1);
+        }
+    }
+
+    fn put(&self, pane: usize, page: Option<Page>, painted: Option<[f32; 4]>) {
         let mut pages = self.pages.borrow_mut();
         let Some(slot) = pages.get_mut(pane) else { return };
-        let page = page.map(|(frame, x, y)| Page { frame, x, y });
         let same_place = match (slot.as_ref(), page.as_ref()) {
             (Some(old), Some(new)) => (old.x, old.y, old.frame.size()) == (new.x, new.y, new.frame.size()),
             (None, None) => return,
@@ -315,8 +375,11 @@ impl Glass {
             return;
         }
         for page in self.pages.borrow_mut().iter_mut().flatten() {
-            page.x += x - old.0;
-            page.y += y - old.1;
+            let at = (page.x, page.y);
+            page.move_by(x - old.0, y - old.1);
+            if page.wallpaper {
+                (page.x, page.y) = at;
+            }
         }
         self.pieces.iter().for_each(Piece::page_changed);
     }
@@ -330,7 +393,11 @@ impl Glass {
     }
 
     pub fn page_has_left(&self) {
-        self.leaving.borrow_mut().take();
+        if self.leaving.borrow_mut().take().is_some() {
+            // What was seen on the way was still the old page in part, and a home screen does not change again.
+            self.pieces.iter().for_each(Piece::page_changed);
+            self.frames.set(self.frames.get() + 1);
+        }
     }
 
     /// Is the graphics card a real one? Drawing with the processor is slow enough without a lens.
@@ -344,7 +411,11 @@ impl Glass {
         let serial = piece.serial.get();
         // Behind a veil the page makes no difference.
         let veiled = scene.veil >= 1.0;
-        let measure = !veiled && piece.brightness.borrow().is_due(serial);
+        let measure = !veiled && {
+            let brightness = piece.brightness.borrow();
+            // What is behind the glass changes while pages turn, even if the pages do not.
+            brightness.is_due(serial) || scene.turn.is_some() && brightness.look.is_old()
+        };
         let (page_is_new, scene_is_new) = match &*piece.drawn.borrow() {
             Some((old, drawn)) => (*old != serial, drawn != scene),
             None => (true, true),
@@ -359,7 +430,7 @@ impl Glass {
             shown = turned(turn, old, new, stage);
         }
         let shown: Vec<&Page> = shown.iter().collect();
-        let textures = shown.iter().all(|p| matches!(p.frame, Frame::Texture { .. }));
+        let textures = shown.iter().all(|p| p.is_texture());
         let mut painter = self.painter.borrow_mut();
         let (image, seen) = match painter.as_mut().filter(|_| textures) {
             Some(painter) => painter.draw(part, scene, stage, &shown, measure)?,
@@ -474,6 +545,10 @@ impl Look {
         (self.serial != Some(serial)).then(|| self.at.map_or(Duration::ZERO, |at| LOOK_EVERY.saturating_sub(at.elapsed())))
     }
 
+    fn is_old(&self) -> bool {
+        self.at.is_none_or(|at| at.elapsed() >= LOOK_EVERY)
+    }
+
     fn done(&mut self, serial: u64) {
         *self = Self { serial: Some(serial), at: Some(Instant::now()) };
     }
@@ -533,7 +608,7 @@ mod tests {
 
     #[test]
     fn the_glass_shows_the_page_that_is_behind_it_on_the_way() {
-        let page = |width| Page { frame: Frame::Pixels(slint::SharedPixelBuffer::new(width, 1)), x: 0.0, y: 40.0 };
+        let page = |width| Page::new(Frame::Pixels(slint::SharedPixelBuffer::new(width, 1)), 0.0, 40.0);
         let stage = Stage { x: 0, y: 700, width: 100, height: 60 };
         let behind = |turn| turned(turn, page(1), page(2), stage).iter().map(|p| (p.frame.size().0, p.x, p.y)).collect::<Vec<_>>();
         // Side by side, to either side: both, from left to right.
@@ -545,6 +620,25 @@ mod tests {
         // The old one falls: until it is below.
         assert_eq!(behind([[0.0, 0.0], [0.0, 0.0]]), [(1, 0.0, 40.0)]);
         assert_eq!(behind([[0.0, 720.0], [0.0, 0.0]]), [(2, 0.0, 40.0)]);
+    }
+
+    #[test]
+    fn the_glass_looks_again_when_the_old_page_is_gone() {
+        let page = |v: u8| Frame::Pixels(slint::SharedPixelBuffer::clone_from_slice(&[v, v, v, 255].repeat(500 * 300), 500, 300));
+        let (glass, still) = (Glass::default(), scene());
+        glass.set_page(0, Some((page(255), 0.0, 0.0)), None);
+        assert!(glass.draw(Part::Bar, &still).is_some());
+        assert_eq!(glass.wants_dark(Part::Bar), Some(false));
+        // On the way to a home screen that is dark, and stays as it is.
+        glass.page_leaves();
+        glass.set_wallpaper(0, page(0), 0.0, 0.0);
+        glass.wall_is_at([0.0, 0.0, 500.0, 300.0]);
+        glass.draw(Part::Bar, &Scene { turn: Some([[0.0, 0.0], [0.0, 300.0]]), ..scene() });
+        std::thread::sleep(LOOK_EVERY);
+        glass.page_has_left();
+        assert!(glass.unfinished(Part::Bar, &still).is_some());
+        glass.draw(Part::Bar, &still);
+        assert_eq!((glass.wants_dark(Part::Bar), glass.unfinished(Part::Bar, &still)), (Some(true), None));
     }
 
     #[test]

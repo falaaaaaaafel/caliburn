@@ -31,6 +31,7 @@ These are decisions, not defaults. Do not weaken one to save memory, to make a s
 - No public page opens over http without the user's yes (`sites::plain`, `cef_engine/insecure.rs`).
 - Nothing Caliburn downloads by itself is run: no engine, no scriptlets, no helper programs.
 - An address that a page chose is only fetched with `system::net::public_client`, never with `plain_client`.
+- A picture that others made is only unpacked with limits, by `system::pictures` or the `image` crate, never by Slint: an SVG can make Slint's loader open any file on the computer. Caliburn draws no SVG from outside. Chromium does, in the process of the page it came with (`cef_engine/icon.rs`).
 - A secret is never written next to what it opens. Without a keyring or a master password the vault refuses to save.
 - A page of Caliburn's own may only make the calls listed in `app::api::may_call`. Add to that list only what the page needs.
 - The DevTools pipe exists only if an extension is installed (`Launch::extensions`).
@@ -114,7 +115,20 @@ The address bar at the bottom (`ui/bar.slint`), the sheets that grow out of it (
 - `App::put_in_front` is the one way to another tab. It starts the turn (`turn_to`): `PageTurn` in `ui/page.slint` moves two pictures over the pages while the new page is already in use. What is still in sight needs its surface, so `App::turned` holds it until the turn is over, even if the tab is asleep or closed by then.
 - The glass follows both: `Scene.turn` says how far each page is from its place.
 - `appearance.tab_layout` moves the tabs from the island into a list at the side; the cards are always there.
-- `CALIBURN_FRAMES=1` prints how long each frame took. Look at it after a change to an animation. What costs most is anything whose size changes and that has to be blurred or cut to shape, such as `drop-shadow` (hence `cards::shadow`) and `clip` with round corners. The first frame with something new in it is slow; draw it before anything moves (`cards-ready`).
+- `CALIBURN_FRAMES=1` prints how long each frame took. Look at it after a change to an animation. What costs most is anything whose size changes and that has to be blurred or cut to shape, such as `drop-shadow` (hence `cards::shadow`) and `clip` with round corners. Such a clip needs a texture as large as everything inside it that is in the window, not as large as itself: put a plain `clip: true` around it if its content is bigger (`Panel` in `ui/home.slint`). The first frame with something new in it is slow; draw it before anything moves (`cards-ready`).
+
+### The home screen
+
+- A new tab is no page. `caliburn://newtab` is only its name in the strip (`Tab.is_home`): there is no `View` until the first address, and an empty document (`cef_engine/history.rs`, `home()`) stands for it in Chromium's back stack. That address holds a secret of this run, so no page can go there. An `about:` page that is there already never goes to it (`App::lead_home`): it would stay the same document, and the page that opened it could read the secret.
+- A web app's window has no home screen; going home closes it. So there is only one `Desk` in a profile that saves.
+- `Tab.cover` says what is seen while the first page is on its way: the home screen (`Home`) or the icon that grew (`Icon`). `page_began`, `load_ended` and `came_home` in `app/tabs.rs` take it from there. Chromium reports no address for its own error pages; `View.failed` does that.
+- `Home` in `ui/homestate.slint` is the whole Rust ↔ Slint interface. `ui/home.slint` has the grid, `ui/widgets.slint` a face for each widget, `ui/homesheets.slint` the two sheets.
+- `app/home/store.rs` is what is kept (one JSON setting, saved 600 ms after the last change and when Caliburn closes), `grid.rs` puts it into cells and pages, `widgets.rs` finds out what the widgets tell. A widget that is not on a page in sight costs nothing: `App::look_at_widgets` knows which kinds are, fills those that come, and stops the timer without any.
+- What is stored is never lost without a word: what cannot be read stays under a second key, and after an error of the database nothing is saved.
+- A new widget is a `Kind` in `store.rs`, a face in `widgets.slint` and a line in the table of `App::fill`; `Kind::WIDGETS` puts it into the gallery, and the compiler asks for the rest.
+- Things only glide after a change (`Home.gliding`), never while the window is resized.
+- The wallpaper is made once for a size and colour (`wallpaper.rs`). Words on a user's own picture get plates; the tests hold them to WCAG's 4.5 : 1.
+- Nothing goes out by itself: no weather before the user asks, no icon of a site that the user has never been to (`App::ask_for_icon`). The cache of icons (`system/favicons.rs`) holds only PNGs that Caliburn made itself.
 
 ### `caliburn://` pages
 

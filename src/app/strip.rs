@@ -25,6 +25,12 @@ pub type GroupId = i32;
 
 pub struct Tab {
     pub id: TabId,
+    /// It began at the home screen, so that is where Back ends.
+    pub from_home: bool,
+    /// What is seen in place of the page until it has drawn something.
+    pub cover: Cover,
+    /// When the covered page began to replace the one before it.
+    pub committed: Option<Instant>,
     /// None while the tab sleeps or was not opened since the session was restored.
     pub view: Option<View>,
     pub url: String,
@@ -67,6 +73,17 @@ pub struct Tab {
     pub picture: Option<super::cards::Picture>,
 }
 
+/// What a pane shows for a page that was opened from the home screen and is not there yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Cover {
+    #[default]
+    None,
+    /// Still the home screen.
+    Home,
+    /// The icon that was clicked, grown to the size of the page.
+    Icon,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Certificate {
     /// Chromium trusts it.
@@ -98,6 +115,9 @@ impl Tab {
             muted: false,
             group: None,
             opener: None,
+            from_home: false,
+            cover: Cover::None,
+            committed: None,
             loading: false,
             progress: 0.0,
             back: false,
@@ -118,6 +138,29 @@ impl Tab {
             imitates: None,
             picture: None,
         }
+    }
+
+    /// The tab is at the home screen, which is no page.
+    pub fn is_home(&self) -> bool {
+        self.cover == Cover::None && self.url.starts_with("caliburn://newtab")
+    }
+
+    /// The home screen is what is seen of it.
+    pub fn shows_home(&self) -> bool {
+        self.is_home() || self.cover == Cover::Home
+    }
+
+    /// Its first page was asked for, and nothing of that has arrived.
+    pub fn is_opening(&self) -> bool {
+        self.cover != Cover::None && self.committed.is_none()
+    }
+
+    /// Back to the home screen. What was found out about the last page is forgotten.
+    pub fn go_home(&mut self) {
+        let old = std::mem::replace(self, Self::new(super::NEW_TAB));
+        (self.id, self.view, self.from_home) = (old.id, old.view, old.from_home);
+        (self.pinned, self.muted, self.group, self.opener) = (old.pinned, old.muted, old.group, old.opener);
+        (self.back, self.forward, self.closing) = (old.back, old.forward, old.closing);
     }
 
     pub fn label(&self) -> String {
@@ -172,7 +215,7 @@ impl Session {
 }
 
 /// Whether closing a window's last tab closes the window. An app window has no
-/// use for a New Tab page, so it always does.
+/// use for a home screen, so it always does.
 pub fn last_tab_closes_window(app_window: bool, close_window_with_last_tab: bool) -> bool {
     app_window || close_window_with_last_tab
 }

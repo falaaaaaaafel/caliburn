@@ -11,7 +11,7 @@ use crate::sites;
 use crate::ui::Popover;
 
 impl App {
-    fn active_id(&self) -> TabId {
+    pub(super) fn active_id(&self) -> TabId {
         self.strip.borrow().active
     }
 
@@ -82,12 +82,16 @@ impl App {
                 window.set_maximized(!window.is_maximized());
             }
 
-            "back" => {
-                if let Some(view) = self.active_view() {
-                    view.go_back();
+            "back" | "forward" => {
+                let (view, opening) = self.strip.borrow().active_tab().map(|t| (t.view.clone(), t.is_opening())).unwrap_or_default();
+                match view {
+                    // Its first page is not there yet.
+                    _ if opening && name == "back" => self.navigate(self.active_id(), super::NEW_TAB),
+                    Some(view) if name == "back" => view.go_back(),
+                    Some(view) => view.with_host(|browser, _| browser.go_forward()),
+                    None => {}
                 }
             }
-            "forward" => with_browser(|b| b.go_forward()),
             "reload" => match self.active_view() {
                 Some(_) => with_browser(|b| b.reload()),
                 None => self.show_panes(),
@@ -138,6 +142,9 @@ impl App {
                 self.ui.invoke_focus_page();
             }
 
+            "edit-home" => self.home_do("edit", 0),
+            // There is nothing to find on the home screen, and nothing to read.
+            "find" | "reader" | "screenshot" | "print" | "view-source" | "save-page" if self.at_home() => {}
             "find" => self.open_find(),
             "find-next" => self.find(true, true),
             "find-previous" => self.find(false, true),
@@ -275,7 +282,7 @@ impl App {
         let url = if name.contains('/') { format!("caliburn://{name}") } else { format!("caliburn://{name}/") };
         let base = |u: &str| u.split('#').next().unwrap_or_default().to_string();
         let open = self.strip.borrow().tabs.iter().find(|t| base(&t.url) == base(&url)).map(|t| t.id);
-        let on_start_page = self.strip.borrow().active_tab().filter(|t| t.url == super::NEW_TAB).map(|t| t.id);
+        let on_start_page = self.strip.borrow().active_tab().filter(|t| t.is_home()).map(|t| t.id);
         match open.or(on_start_page) {
             Some(id) => {
                 self.select(id);
@@ -439,6 +446,9 @@ impl App {
         if let Some(view) = self.active_view().or_else(|| self.views().into_iter().next()) {
             let url = url.to_string();
             view.with_host(move |_, host| host.start_download(Some(&url.as_str().into())));
+        } else {
+            // Only the home screen is open. A tab that gets a file and no page goes back to it.
+            self.navigate(self.active_id(), url);
         }
     }
 

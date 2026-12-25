@@ -1,24 +1,31 @@
-//! Site icons for the New Tab shortcut tiles.
+//! Site icons for the home screen and the bookmarks.
 //!
 //! Icons are fetched from the sites themselves (a host the user visited or
-//! pinned: its home page, then `/favicon.ico`), never from a third-party
-//! favicon service, and cached in `~/.cache/caliburn/favicons/<host>.<ext>`. A
-//! `<host>.none` marker records a failure so it is retried only after a week.
-//! Only public host names are fetched: IP addresses and `localhost` get the
+//! added: its home page, then `/favicon.ico`), never from a third-party
+//! favicon service. What comes is unpacked once (`pictures`) and cached as a PNG
+//! of Caliburn's own in `~/.cache/caliburn/favicons/<host>.png`. A `<host>.none`
+//! marker records that there is nothing (better), so it is retried only after a
+//! week. Only public host names are fetched: IP addresses and `localhost` get the
 //! letter badge, so a page cannot make Caliburn probe the local network.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Result, anyhow, bail};
-use base64::Engine as _;
+use anyhow::{Context, Result, anyhow, bail};
+use image::RgbaImage;
 use regex::Regex;
+
+use super::pictures;
 
 const PAGE_LIMIT: usize = 256 * 1024;
 const ICON_LIMIT: usize = 128 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 const TIMEOUT: Duration = Duration::from_secs(8);
-const EXTENSIONS: [&str; 6] = ["png", "ico", "svg", "jpg", "webp", "gif"];
+/// The longer side of an icon in the cache at most, and what makes it sharp on the home screen.
+const LARGEST: u32 = 256;
+const LARGE: u32 = 57;
+/// For the bookmarks.
+const BOOKMARK: u32 = 32;
 
 pub fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".cache")).join("caliburn").join("favicons")
@@ -57,55 +64,46 @@ pub fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn mime_of(ext: &str) -> &'static str {
-    match ext {
-        "png" => "image/png",
-        "ico" => "image/x-icon",
-        "svg" => "image/svg+xml",
-        "jpg" => "image/jpeg",
-        "webp" => "image/webp",
-        _ => "image/gif",
-    }
+fn path_of(dir: &Path, host: &str) -> Option<PathBuf> {
+    fetchable_host(host).then(|| dir.join(format!("{host}.png")))
 }
 
-/// The cached icon of `host` as a `data:` URL.
-pub fn cached(dir: &Path, host: &str) -> Option<String> {
-    if !fetchable_host(host) {
-        return None;
-    }
-    EXTENSIONS.iter().find_map(|ext| {
-        let bytes = std::fs::read(dir.join(format!("{host}.{ext}"))).ok()?;
-        Some(format!("data:{};base64,{}", mime_of(ext), base64::engine::general_purpose::STANDARD.encode(bytes)))
-    })
+/// The cached icon of `host`, a PNG.
+pub fn cached_bytes(dir: &Path, host: &str) -> Option<Vec<u8>> {
+    std::fs::read(path_of(dir, host)?).ok()
 }
 
-/// Keep the icon Chromium already downloaded for an open page.
-pub fn store(dir: &Path, host: &str, png: &[u8]) -> Result<()> {
-    if !fetchable_host(host) || !png.starts_with(b"\x89PNG") || png.len() > ICON_LIMIT {
-        return Ok(());
-    }
+/// How wide or high the cached icon is, whichever is more.
+fn cached_side(dir: &Path, host: &str) -> Option<u32> {
+    let (width, height) = image::ImageReader::open(path_of(dir, host)?).ok()?.into_dimensions().ok()?;
+    Some(width.max(height))
+}
+
+fn keep(dir: &Path, host: &str, png: &[u8]) -> Result<()> {
+    let Some(path) = path_of(dir, host) else { return Ok(()) };
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{host}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, png)?;
-    std::fs::rename(&tmp, dir.join(format!("{host}.png")))?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
-/// The cached icon for Caliburn's own toolbar, in a format it can draw.
-pub fn image(dir: &Path, host: &str) -> Option<slint::Image> {
-    if !fetchable_host(host) {
-        return None;
+/// Keep an icon that came with a page, unless there is a larger one of its site.
+pub fn store(dir: &Path, host: &str, icon: &RgbaImage) -> Result<()> {
+    if cached_side(dir, host).is_some_and(|side| side > icon.width().max(icon.height())) {
+        return Ok(());
     }
-    let path = ["png", "jpg", "svg"].iter().map(|e| dir.join(format!("{host}.{e}"))).find(|p| p.exists())?;
-    slint::Image::load_from_path(&path).ok()
+    keep(dir, host, &pictures::to_png(icon).context("the icon cannot be packed")?)
 }
 
-/// Should a fetch for `host` be started? Not when it is cached or failed recently.
+/// The cached icon for the bookmarks.
+pub fn image(dir: &Path, host: &str) -> Option<slint::Image> {
+    Some(pictures::to_slint(&pictures::within(pictures::decode(&cached_bytes(dir, host)?)?, BOOKMARK)))
+}
+
+/// Should a fetch for `host` be started? Not if there is a large icon, or was no better one recently.
 pub fn needs_fetch(dir: &Path, host: &str) -> bool {
-    if !fetchable_host(host) {
-        return false;
-    }
-    if EXTENSIONS.iter().any(|ext| dir.join(format!("{host}.{ext}")).exists()) {
+    if !fetchable_host(host) || cached_side(dir, host).is_some_and(|side| side >= LARGE) {
         return false;
     }
     let marker = dir.join(format!("{host}.none"));
@@ -126,8 +124,7 @@ fn largest_dimension(sizes: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Icon URLs a page declares, best first. Tiles show 32px, so sizes up to 256
-/// are preferred, the largest of them first.
+/// Icon URLs a page declares, best first: sizes up to 256, the largest of them first.
 pub fn icon_candidates(html: &str, base: &url::Url) -> Vec<url::Url> {
     let tag = Regex::new(r"(?is)<link\b[^>]*>").expect("valid regex");
     let attr = Regex::new(r#"(?is)([a-z][a-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).expect("valid regex");
@@ -183,22 +180,28 @@ pub async fn fetch(dir: &Path, host: &str) -> Result<()> {
         bail!("not a public host name");
     }
     let _ = std::fs::create_dir_all(dir);
-    let result = download(host).await;
-    match &result {
-        Ok((ext, bytes)) => {
-            let _ = std::fs::remove_file(dir.join(format!("{host}.none")));
-            let tmp = dir.join(format!(".{host}.tmp"));
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, dir.join(format!("{host}.{ext}")))?;
+    let found = download(host).await;
+    let marker = dir.join(format!("{host}.none"));
+    match &found {
+        Ok((side, png)) => {
+            if *side >= LARGE {
+                let _ = std::fs::remove_file(marker);
+            } else {
+                let _ = std::fs::write(marker, b"");
+            }
+            if cached_side(dir, host).is_none_or(|known| known < *side) {
+                keep(dir, host, png)?;
+            }
         }
         Err(_) => {
-            let _ = std::fs::write(dir.join(format!("{host}.none")), b"");
+            let _ = std::fs::write(marker, b"");
         }
     }
-    result.map(|_| ())
+    found.map(|_| ())
 }
 
-async fn download(host: &str) -> Result<(&'static str, Vec<u8>)> {
+/// The best icon of `host`: its longer side and the PNG.
+async fn download(host: &str) -> Result<(u32, Vec<u8>)> {
     let client = super::net::public_client(TIMEOUT)?;
     let home = url::Url::parse(&format!("https://{host}/"))?;
     let mut candidates = Vec::new();
@@ -219,8 +222,12 @@ async fn download(host: &str) -> Result<(&'static str, Vec<u8>)> {
         if bytes.len() > ICON_LIMIT {
             continue;
         }
-        if let Some((_, ext)) = sniff(&bytes) {
-            return Ok((ext, bytes));
+        let unpacked = tokio::task::spawn_blocking(move || {
+            let icon = pictures::within(pictures::decode(&bytes)?, LARGEST);
+            Some((icon.width().max(icon.height()), pictures::to_png(&icon)?))
+        });
+        if let Ok(Some(icon)) = unpacked.await {
+            return Ok(icon);
         }
     }
     Err(anyhow!("{host} has no usable icon"))
@@ -284,11 +291,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         assert!(needs_fetch(d, "a.test"));
-        assert_eq!(cached(d, "a.test"), None);
+        assert_eq!(cached_bytes(d, "a.test"), None);
 
-        std::fs::write(d.join("a.test.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let icon = |side: u32| RgbaImage::new(side, side);
+        store(d, "a.test", &icon(32)).unwrap();
+        assert_eq!(cached_side(d, "a.test"), Some(32));
+        assert!(needs_fetch(d, "a.test"), "small on the home screen");
+        store(d, "a.test", &icon(180)).unwrap();
         assert!(!needs_fetch(d, "a.test"));
-        assert!(cached(d, "a.test").unwrap().starts_with("data:image/png;base64,"));
+        store(d, "a.test", &icon(32)).unwrap();
+        assert_eq!(cached_side(d, "a.test"), Some(180), "a tab's small icon does not take the place of a large one");
+        assert!(cached_bytes(d, "a.test").unwrap().starts_with(b"\x89PNG"));
+        store(d, "../a.test", &icon(32)).unwrap();
+        assert!(!d.parent().unwrap().join("a.test.png").exists());
 
         std::fs::write(d.join("b.test.none"), b"").unwrap();
         assert!(!needs_fetch(d, "b.test"), "a recent failure is not retried");

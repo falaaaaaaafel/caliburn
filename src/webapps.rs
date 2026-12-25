@@ -26,13 +26,6 @@ pub struct WebApp {
     pub profile: String,
 }
 
-#[derive(Clone)]
-pub enum Icon {
-    /// A square 256×256 PNG.
-    Png(Vec<u8>),
-    Svg(Vec<u8>),
-}
-
 /// An address an app window may be started with.
 pub fn app_url(url: &str) -> Result<String> {
     let parsed = url::Url::parse(url.trim()).with_context(|| format!("{url:?} is not an address"))?;
@@ -111,26 +104,19 @@ fn entry_path(data: &Path, id: &str) -> PathBuf {
     data.join("applications").join(format!("{id}.desktop"))
 }
 
-pub fn icon_paths(data: &Path, id: &str) -> [PathBuf; 2] {
-    let hicolor = data.join("icons/hicolor");
-    [hicolor.join(format!("256x256/apps/{id}.png")), hicolor.join(format!("scalable/apps/{id}.svg"))]
+pub fn icon_path(data: &Path, id: &str) -> PathBuf {
+    data.join(format!("icons/hicolor/256x256/apps/{id}.png"))
 }
 
-/// Write the entry and the icon under `data` (`~/.local/share`).
-pub fn install(data: &Path, exec: &Path, app: &WebApp, icon: &Icon) -> Result<()> {
+/// Write the entry and the icon, a square 256×256 PNG, under `data` (`~/.local/share`).
+pub fn install(data: &Path, exec: &Path, app: &WebApp, icon: &[u8]) -> Result<()> {
     if !valid_id(&app.id) || app.name.is_empty() || app.name != clean_name(&app.name) {
         bail!("the app needs a name");
     }
     if app_url(&app.url)? != app.url {
         bail!("the address is not in its normal form");
     }
-    let [png, svg] = icon_paths(data, &app.id);
-    let (path, bytes, other) = match icon {
-        Icon::Png(bytes) => (png, bytes, svg),
-        Icon::Svg(bytes) => (svg, bytes, png),
-    };
-    crate::profiles::write_atomic(&path, bytes)?;
-    let _ = std::fs::remove_file(other);
+    crate::profiles::write_atomic(&icon_path(data, &app.id), icon)?;
     crate::profiles::write_atomic(&entry_path(data, &app.id), entry_text(exec, app).as_bytes())
 }
 
@@ -160,9 +146,7 @@ pub fn uninstall(data: &Path, id: &str) -> Result<()> {
         bail!("this is not an app of Caliburn");
     }
     std::fs::remove_file(entry_path(data, id)).context("the app is not installed")?;
-    for icon in icon_paths(data, id) {
-        let _ = std::fs::remove_file(icon);
-    }
+    let _ = std::fs::remove_file(icon_path(data, id));
     Ok(())
 }
 
@@ -276,7 +260,7 @@ mod tests {
     fn entry_and_icon_are_written_listed_and_removed() {
         let dir = tempfile::tempdir().unwrap();
         let app = app();
-        install(dir.path(), Path::new("/opt/My Apps/caliburn"), &app, &Icon::Png(encode_png(&launcher_canvas(&png(64, 32)).unwrap()).unwrap())).unwrap();
+        install(dir.path(), Path::new("/opt/My Apps/caliburn"), &app, &encode_png(&launcher_canvas(&png(64, 32)).unwrap()).unwrap()).unwrap();
         let entry = std::fs::read_to_string(dir.path().join(format!("applications/{}.desktop", app.id))).unwrap();
         assert!(entry.contains("Name=ATK Hub\n"), "{entry}");
         assert!(entry.contains("Exec=\"/opt/My Apps/caliburn\" \"--app=https://hub.atk.pro/\" \"--profile=default\"\n"), "{entry}");
@@ -302,7 +286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut bad = app();
         bad.name = "x\nExec=y".into();
-        assert!(install(dir.path(), Path::new("/p"), &bad, &Icon::Svg(Vec::new())).is_err());
+        assert!(install(dir.path(), Path::new("/p"), &bad, &[]).is_err());
     }
 
     #[test]

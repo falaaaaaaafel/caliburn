@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model};
 
-use super::strip::{self, SavedTab, Tab, TabId};
+use super::strip::{self, Cover, SavedTab, Tab, TabId};
 use super::{App, Closed, NEW_TAB, address, in_browser, later, on_view};
 use crate::cef_engine::view::{Geometry, ViewKind, lock};
-use crate::cef_engine::{View, ViewId};
+use crate::cef_engine::{View, ViewId, history};
 use crate::config::Tabs;
 use crate::services;
 use crate::system::memory::{Memory, Room};
@@ -17,6 +17,10 @@ use crate::ui::{Frame, Popover, TabDrag, Turn};
 const CLOSED_LIMIT: usize = 30;
 /// A page that does not answer "may I close you?" is closed anyway.
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// A page that has begun but paints nothing is shown after this time all the same.
+const PAINT_PATIENCE: Duration = Duration::from_millis(900);
+/// How long a load that brought no page may still turn into one: a warning, a second try.
+const SECOND_TRY: Duration = Duration::from_millis(500);
 /// True if a form on the page holds something the user typed.
 const HAS_INPUT: &str = "Array.from(document.querySelectorAll('input,textarea')).some(e => \
     (/^(text|search|email|url|tel|number|password|)$/.test(e.type) || e.tagName === 'TEXTAREA') && e.value !== e.defaultValue) \
@@ -57,12 +61,29 @@ impl App {
         strip.panes().iter().position(|id| strip.get(*id).is_some_and(|t| t.view.as_ref().is_some_and(|v| v.id == view)))
     }
 
+    /// The page that is seen there and gets what the pointer does.
     pub(super) fn view_at(&self, surface: usize) -> Option<View> {
+        self.page_at(surface).filter(|_| self.cover_of(surface) == Cover::None)
+    }
+
+    /// The page that belongs there, even if something covers it.
+    fn page_at(&self, surface: usize) -> Option<View> {
         if surface == 2 {
             return self.popup.borrow().clone();
         }
         let strip = self.strip.borrow();
-        strip.panes().get(surface).and_then(|id| strip.get(*id)).and_then(|t| t.view.clone())
+        strip.panes().get(surface).and_then(|id| strip.get(*id)).filter(|t| !t.is_home()).and_then(|t| t.view.clone())
+    }
+
+    pub(super) fn cover_of(&self, surface: usize) -> Cover {
+        let strip = self.strip.borrow();
+        strip.panes().get(surface).filter(|_| surface < 2).and_then(|id| strip.get(*id)).map_or(Cover::None, |t| t.cover)
+    }
+
+    /// The home screen is what is seen there.
+    pub(super) fn shows_home(&self, surface: usize) -> bool {
+        let strip = self.strip.borrow();
+        strip.panes().get(surface).and_then(|id| strip.get(*id)).is_some_and(Tab::shows_home)
     }
 
     /// The window (or the divider) changed a surface's size.
@@ -74,7 +95,7 @@ impl App {
         sizes[surface] = (width, height);
         self.sizes.set(sizes);
         if surface < 2
-            && let Some(view) = self.view_at(surface)
+            && let Some(view) = self.page_at(surface)
         {
             view.set_geometry(self.geometry(surface));
         }
@@ -82,7 +103,7 @@ impl App {
 
     pub(super) fn scale_changed(&self) {
         for surface in 0..3 {
-            if let Some(view) = self.view_at(surface) {
+            if let Some(view) = self.page_at(surface) {
                 view.set_geometry(self.geometry(surface));
             }
         }
@@ -90,6 +111,10 @@ impl App {
 
     /// Put the newest frame of `view` on the screen.
     pub(super) fn draw(&self, view: &View, surface: usize) {
+        let cover = self.cover_of(surface);
+        if cover != Cover::None {
+            return self.draw_without_page(surface, cover == Cover::Icon);
+        }
         let scale = self.ui.window().scale_factor();
         let mut out = Frame::default();
         let newest = view.surface.frame();
@@ -122,9 +147,75 @@ impl App {
 
     pub(super) fn frame(&self, id: ViewId) {
         let Some(surface) = self.surface_of(id) else { return };
-        if let Some(view) = self.view_at(surface) {
+        if let Some(view) = self.page_at(surface) {
+            self.uncover(surface, &view);
             self.draw(&view, surface);
         }
+    }
+
+    /// The pane shows the home screen or, if `icon`, one of its icons.
+    fn draw_without_page(&self, surface: usize, icon: bool) {
+        self.frames.set_row_data(surface, Frame::default());
+        if surface == 0 {
+            self.last_view.borrow_mut().take();
+        }
+        self.glass_home(surface, icon);
+    }
+
+    /// Show the page as soon as it has something to show.
+    fn uncover(&self, surface: usize, view: &View) {
+        let cover = self.cover_of(surface);
+        let mut committed = None;
+        self.tab_of(view.id, |t| committed = t.committed);
+        let Some(committed) = committed.filter(|_| cover != Cover::None && view.surface.frame().is_some()) else { return };
+        let waited = committed.elapsed();
+        if !view.has_drawn() && waited < PAINT_PATIENCE {
+            let id = view.id;
+            return later(PAINT_PATIENCE - waited, move |app| app.frame(id));
+        }
+        // The icon is still growing; `turn` looks again when it is done.
+        if cover == Cover::Icon && !self.turned.borrow().is_empty() {
+            return;
+        }
+        self.tab_of(view.id, |t| (t.cover, t.committed) = (Cover::None, None));
+        self.sync_page();
+    }
+
+    /// The page of a covered tab has begun to replace what was there.
+    pub(super) fn page_began(&self, view: ViewId) {
+        let mut begins = false;
+        self.tab_of(view, |t| {
+            begins = t.is_opening();
+            if begins {
+                t.committed = Some(Instant::now());
+            }
+        });
+        if begins {
+            later(PAINT_PATIENCE, move |app| app.frame(view));
+        }
+    }
+
+    /// A load has ended. Without a page (a download, another program, a click on Stop) the home screen is
+    /// what stays.
+    pub(super) fn load_ended(&self, view: ViewId) {
+        let mut waits = false;
+        self.tab_of(view, |t| waits = t.is_opening());
+        if !waits {
+            return;
+        }
+        later(SECOND_TRY, move |app| {
+            let mut left = false;
+            app.tab_of(view, |t| {
+                left = t.is_opening() && !t.loading;
+                if left {
+                    t.go_home();
+                }
+            });
+            if left {
+                app.show_panes();
+                app.sync();
+            }
+        });
     }
 
     /// Make the panes show their tabs, waking them if needed, and hide the rest.
@@ -136,7 +227,15 @@ impl App {
         let mut visible = Vec::new();
         for (surface, id) in panes.iter().enumerate() {
             let geometry = self.geometry(surface);
-            let existing = self.strip.borrow().get(*id).and_then(|t| t.view.clone());
+            let (existing, home, from_home) =
+                self.strip.borrow().get(*id).map(|t| (t.view.clone(), t.is_home(), t.from_home)).unwrap_or_default();
+            if home {
+                if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
+                    tab.last_used = Instant::now();
+                }
+                self.draw_without_page(surface, false);
+                continue;
+            }
             let view = match existing {
                 Some(view) => {
                     view.set_geometry(geometry);
@@ -144,7 +243,7 @@ impl App {
                 }
                 None => {
                     let Some(url) = self.strip.borrow().get(*id).map(|t| t.url.clone()) else { continue };
-                    let view = View::open(ViewKind::Tab, &url, geometry, self.id);
+                    let view = View::open(ViewKind::Tab, &url, geometry, self.id, from_home);
                     if let Some(tab) = self.strip.borrow_mut().get_mut(*id) {
                         tab.view = Some(view.clone());
                         tab.loading = true;
@@ -175,6 +274,10 @@ impl App {
             }
             view.set_focus(false);
             view.set_visible(false);
+        }
+        // There is one grown icon at a time. A tab that comes back later shows the home screen.
+        for tab in self.strip.borrow_mut().tabs.iter_mut().filter(|t| t.cover == Cover::Icon && !panes.contains(&t.id)) {
+            tab.cover = Cover::Home;
         }
         *self.shown.borrow_mut() = visible;
         self.check_picker();
@@ -282,8 +385,8 @@ impl App {
     }
 
     fn load_in_background(&self, id: TabId) {
-        let Some(url) = self.strip.borrow().get(id).map(|t| t.url.clone()) else { return };
-        let view = View::open(ViewKind::Tab, &url, self.geometry(0), self.id);
+        let Some(url) = self.strip.borrow().get(id).filter(|t| !t.is_home()).map(|t| t.url.clone()) else { return };
+        let view = View::open(ViewKind::Tab, &url, self.geometry(0), self.id, false);
         view.set_visible(false);
         if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
             tab.view = Some(view);
@@ -340,12 +443,9 @@ impl App {
     /// Show the way from the page in front to that of `id`: tabs lie side by side, a new one rises in
     /// front of the others, a closed one falls away.
     fn turn_to(&self, id: TabId) {
-        let shell = self.shell();
-        let time = Duration::from_millis(shell.get_turn_time() as u64);
         let kind = {
             let strip = self.strip.borrow();
-            let split = strip.split.is_some_and(|(a, b)| [a, b].iter().any(|t| *t == id || *t == strip.active));
-            if time.is_zero() || strip.active == id || split || !self.ready.get() || self.cards.is_open() || shell.get_cards() {
+            if strip.active == id || strip.split.is_some_and(|(a, b)| a == id || b == id) {
                 return;
             }
             match (strip.index(strip.active), strip.index(id)) {
@@ -356,20 +456,45 @@ impl App {
                 (_, None) => return,
             }
         };
-        let Some(old) = self.frames.row_data(0).filter(|f| f.width > 0.0) else { return };
+        self.turn(kind);
+    }
+
+    /// Show the way from what is in front now to what is about to be there. `kind`: see `Turn`. False
+    /// if there is none to be seen.
+    pub(super) fn turn(&self, kind: i32) -> bool {
+        let shell = self.shell();
+        let time = Duration::from_millis(shell.get_turn_time() as u64);
+        let panes = self.panes.row_count();
+        if time.is_zero() || panes != 1 || !self.ready.get() || self.cards.is_open() || shell.get_cards() {
+            return false;
+        }
+        let home = self.panes.row_data(0).is_some_and(|p| p.home);
+        let turn = match self.frames.row_data(0).filter(|f| f.width > 0.0) {
+            _ if home => Turn { kind, home, width: self.sizes.get()[0].0, height: self.sizes.get()[0].1, ..Turn::default() },
+            Some(old) => Turn { kind, page: old.page, width: old.width, height: old.height, home },
+            None => return false,
+        };
         // The page may be gone before its picture is.
         self.turned.borrow_mut().push_back(self.last_view.borrow().clone());
         self.glass.page_leaves();
-        shell.set_turn(Turn { kind, page: old.page, width: old.width, height: old.height });
+        shell.set_turn(turn);
         shell.set_turn_side(!shell.get_turn_side());
         later(time + Duration::from_millis(50), |app| {
-            let mut turned = app.turned.borrow_mut();
-            turned.pop_front();
-            if turned.is_empty() {
+            let over = {
+                let mut turned = app.turned.borrow_mut();
+                turned.pop_front();
+                turned.is_empty()
+            };
+            if over {
                 app.shell().set_turn(Turn::default());
                 app.glass.page_has_left();
+                // A page may have been waiting for its icon to be grown.
+                if let Some(view) = app.page_at(0).filter(|_| app.cover_of(0) != Cover::None) {
+                    app.frame(view.id);
+                }
             }
         });
+        true
     }
 
     pub(super) fn select_neighbour(&self, step: i32) {
@@ -389,21 +514,102 @@ impl App {
         }
     }
 
-    /// Load `url` in the active tab, or in a new one for addresses pages may not replace.
+    /// Load `url` in this tab.
     pub(super) fn navigate(&self, id: TabId, url: &str) {
-        let view = {
+        self.leave_for(id, url, Cover::Home);
+    }
+
+    /// The same; if the tab is at the home screen, `cover` is seen until the page is there.
+    pub(super) fn leave_for(&self, id: TabId, url: &str, cover: Cover) {
+        if url.starts_with("caliburn://newtab") {
+            return self.lead_home(id);
+        }
+        let icon = self.icon_of(url);
+        let (view, from_home) = {
             let mut strip = self.strip.borrow_mut();
             let Some(tab) = strip.get_mut(id) else { return };
+            let from_home = tab.is_home() || tab.is_opening();
+            if from_home {
+                (tab.from_home, tab.cover, tab.committed, tab.loading, tab.progress) = (true, cover, None, true, 0.0);
+                (tab.icon_pending, tab.icon) = (icon.is_none() && url.starts_with("http"), icon);
+                tab.title.clear();
+            }
             tab.url = url.to_string();
             tab.crashed = false;
             // What was found out about the last page.
             (tab.readable, tab.manifest, tab.certificate, tab.blocked_popup) = (false, false, None, None);
-            tab.view.clone()
+            (tab.view.clone(), from_home)
+        };
+        if let Some(view) = &view {
+            if from_home {
+                // Whatever it showed before the home screen.
+                view.surface.clear();
+            }
+            view.load(url);
+        }
+        if from_home || view.is_none() {
+            self.show_panes();
+        }
+        self.sync();
+    }
+
+    /// Take a tab to the home screen.
+    fn lead_home(&self, id: TabId) {
+        if self.is_app() {
+            // There is none in an app's window, which has nothing but its page.
+            return self.close_tab(id);
+        }
+        let (view, opening, empty) = {
+            let strip = self.strip.borrow();
+            let Some(tab) = strip.get(id).filter(|t| !t.is_home()) else { return };
+            (tab.view.clone(), tab.is_opening(), tab.url.starts_with("about:"))
         };
         match view {
-            Some(view) => view.load(url),
-            None => self.show_panes(),
+            // An empty page may belong to the page that opened it. It would stay the same page on the way
+            // home, and tell the other one the address.
+            Some(view) if view.is_starting() || empty && !opening => {
+                self.forget_view(view.id);
+                view.close();
+                if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
+                    tab.view = None;
+                }
+            }
+            // Chromium says when it is there; see `came_home`.
+            Some(view) if !opening => return view.load(history::home()),
+            Some(view) => view.with_host(|browser, _| cef::ImplBrowser::stop_load(browser)),
+            None => {}
         }
+        if let Some(tab) = self.strip.borrow_mut().get_mut(id) {
+            tab.go_home();
+        }
+        self.show_panes();
+        self.sync();
+    }
+
+    /// A page made room for the home screen: with Back, the home button or a link.
+    pub(super) fn came_home(&self, view: ViewId) {
+        let mut from = String::new();
+        let Some(id) = self.tab_of(view, |t| {
+            from.clone_from(&t.url);
+            t.go_home();
+        }) else {
+            return;
+        };
+        self.cancel_offer(view);
+        self.logins.borrow_mut().remove(&view);
+        self.services.userscripts.forget(view);
+        if self.strip.borrow().active == id {
+            self.whole_bar();
+            self.close_find();
+            let its_icon = self.aim_at_icon(&from);
+            self.turn(if its_icon { 5 } else { 3 });
+        }
+        self.show_panes();
+        // What is on its way out has its own hold on the last frame.
+        if let Some(view) = self.views().into_iter().find(|v| v.id == view) {
+            view.surface.clear();
+        }
+        self.refresh_bookmarked();
         self.sync();
     }
 
@@ -459,7 +665,7 @@ impl App {
             self.forget_view(view.id);
             view.close();
         }
-        if !tab.url.starts_with("caliburn://newtab") && tab.url != "about:blank" {
+        if !tab.is_home() && tab.url != "about:blank" {
             let saved = SavedTab { url: tab.url.clone(), title: tab.title.clone(), pinned: tab.pinned, muted: tab.muted, group: tab.group };
             let mut closed = self.closed.borrow_mut();
             closed.push(Closed { tab: saved, index });
@@ -504,9 +710,20 @@ impl App {
     }
 
     pub(super) fn reopen_closed(&self) {
-        let Some(closed) = self.closed.borrow_mut().pop() else {
-            self.toast("There is no closed tab to bring back.");
-            return;
+        let count = self.closed.borrow().len();
+        match count.checked_sub(1) {
+            Some(last) => self.reopen_closed_at(last),
+            None => self.toast("There is no closed tab to bring back."),
+        }
+    }
+
+    pub(super) fn reopen_closed_at(&self, at: usize) {
+        let closed = {
+            let mut all = self.closed.borrow_mut();
+            if at >= all.len() {
+                return;
+            }
+            all.remove(at)
         };
         let SavedTab { url, title, pinned, muted, group } = closed.tab;
         let group = group.filter(|g| self.strip.borrow().group(*g).is_some());
@@ -603,13 +820,13 @@ impl App {
         if !config.tabs.tab_sleep_enabled {
             return;
         }
-        let (shown, room) = (self.shown.borrow().clone(), room());
+        let (shown, panes, room) = (self.shown.borrow().clone(), self.strip.borrow().panes(), room());
         let tired: Vec<TabId> = self
             .strip
             .borrow()
             .tabs
             .iter()
-            .filter(|t| idle_for_sleep(t, &config.tabs, room))
+            .filter(|t| idle_for_sleep(t, &config.tabs, room) && !panes.contains(&t.id))
             .filter(|t| t.view.as_ref().is_some_and(|v| !shown.contains(&v.id) && !is_busy(v)))
             .map(|t| t.id)
             .collect();
@@ -634,6 +851,9 @@ impl App {
                         return None;
                     }
                     tab.scroll = state[1].as_f64().zip(state[2].as_f64()).filter(|s| *s != (0.0, 0.0));
+                    if tab.is_home() {
+                        (tab.back, tab.forward) = (false, false);
+                    }
                     tab.view.take()
                 });
                 if let Some(view) = view {

@@ -43,6 +43,8 @@ export struct Card {
     cell: int,
     has-picture: bool,
     picture: image,
+    // It is the home screen.
+    home: bool,
 }
 
 export struct Pane {
@@ -55,12 +57,18 @@ export struct Pane {
     // Ends above the address bar, because it has something of its own at the bottom.
     docked: bool,
     cursor: MouseCursor,
+    // Shows the home screen and no page.
+    home: bool,
+    // An icon has become this page, which has not drawn anything yet.
+    splash: bool,
 }
 
 // One page makes room for another. Every time, `turn-side` changes, and the way to its new value is
 // what is seen; so a turn that comes before the last one is over starts at once, too.
-// kind: 0 = over to the left, 1 = over to the right, 2 = the new one rises, 3 = the old one falls.
-export struct Turn { kind: int, page: image, width: length, height: length }
+// kind: 0 = over to the left, 1 = over to the right, 2 = the new one rises, 3 = the old one falls,
+// 4 = an icon of the home screen becomes the page, 5 = the page becomes its icon again.
+// `home`: the old one is the home screen and has no picture.
+export struct Turn { kind: int, page: image, width: length, height: length, home: bool }
 
 // Kept apart from Pane: this one changes with every frame of a page.
 export struct Frame {
@@ -153,6 +161,8 @@ export global Shell {
 
     // ---------------- All tabs as cards ----------------
     in property <bool> cards;
+    // What is drawn can be drawn smaller as a whole. Not so without OpenGL.
+    in property <bool> can-zoom: true;
     in property <[Card]> deck;
     // How many places there are, and those of the tab in front and of the keyboard.
     in property <int> card-count;

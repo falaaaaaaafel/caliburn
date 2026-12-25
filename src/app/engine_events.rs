@@ -6,9 +6,9 @@ use std::time::Duration;
 use cef::*;
 
 use super::favicon::{IconPlan, icon_plan};
-use super::strip::{Certificate, Tab, TabId};
+use super::strip::{Certificate, Cover, Tab, TabId};
 use super::{App, NEW_TAB, later, on_view, relaunched, windows};
-use crate::cef_engine::{EngineEvent, View, ViewId, certs};
+use crate::cef_engine::{EngineEvent, View, ViewId, certs, history};
 use crate::services;
 use crate::system::tab_icons;
 
@@ -61,9 +61,12 @@ impl App {
             EngineEvent::Address { view, url } => self.address_changed(view, &url),
             EngineEvent::Title { view, title } => {
                 let mut url = String::new();
+                // The empty document that stands for the home screen has a title, too.
                 self.tab_of(view, |t| {
-                    t.title.clone_from(&title);
-                    url.clone_from(&t.url);
+                    if !t.is_home() && !t.is_opening() {
+                        t.title.clone_from(&title);
+                        url.clone_from(&t.url);
+                    }
                 });
                 if is_web(&url) && !title.is_empty() {
                     self.write(move |db| drop(db.update_title(&url, &title)));
@@ -72,13 +75,14 @@ impl App {
             }
             EngineEvent::Loading { view, loading, back, forward } => {
                 self.tab_of(view, |t| {
-                    (t.loading, t.back, t.forward) = (loading, back, forward);
+                    (t.loading, t.back, t.forward) = (loading && !t.is_home(), back, forward);
                     if loading {
                         t.progress = 0.0;
                         t.crashed = false;
                     }
                 });
                 if !loading {
+                    self.load_ended(view);
                     // Most pages have advertised an icon by now; the rest get /favicon.ico.
                     later(Duration::from_millis(1500), move |app| app.icon_fallback(view));
                 }
@@ -199,6 +203,19 @@ impl App {
     }
 
     fn address_changed(&self, view: ViewId, url: &str) {
+        if url == history::home() {
+            super::passwords::page_shown(view, NEW_TAB);
+            return self.came_home(view);
+        }
+        // Forward from the home screen, or something in the page went on by itself.
+        let mut leaves = false;
+        self.tab_of(view, |t| {
+            leaves = t.is_home();
+            if leaves {
+                (t.cover, t.loading) = (Cover::Home, true);
+            }
+        });
+        self.page_began(view);
         super::passwords::page_shown(view, url);
         if self.active_view().is_some_and(|v| v.id == view) {
             self.whole_bar();
@@ -256,18 +273,24 @@ impl App {
             self.write(move |db| drop(db.record_visit(&url, &title)));
         }
         self.refresh_bookmarked();
+        if leaves {
+            self.show_panes();
+        }
         self.sync();
     }
 
     fn loaded(&self, view: ViewId, url: &str, status: i32) {
         let (mut title, mut scroll) = (String::new(), None);
+        if url == history::home() {
+            return;
+        }
         let Some(id) = self.tab_of(view, |t| {
             title = t.title.clone();
             scroll = t.scroll.take();
         }) else {
             return;
         };
-        if is_web(url) && status < 400 {
+        if is_web(url) && (200..400).contains(&status) {
             let (url, title) = (url.to_string(), title);
             self.write(move |db| drop(db.record_visit(&url, &title)));
         }
@@ -279,9 +302,6 @@ impl App {
             self.refused_certificate(id, url);
         } else {
             self.read_certificate(&v, id);
-        }
-        if url == NEW_TAB {
-            v.with_host(|_, host| host.set_focus(1));
         }
         // A page with a manifest is offered for installing.
         if is_web(url) && !self.is_app() {

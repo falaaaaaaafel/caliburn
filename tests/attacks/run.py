@@ -147,6 +147,16 @@ def main():
         wait(lambda: "still here" in reports, 15)
         shot("left")
 
+        goto(f"https://stranger.example:{HTTPS}/mother.html")
+        time.sleep(1)
+        caliburn.click(680, 300)
+        empty = wait(lambda: "child: about:blank" in reports, 5)
+        time.sleep(1)
+        caliburn.press("alt+Home")
+        moved = wait(lambda: any(r.startswith("child: ") and r != "child: about:blank" for r in list(reports)), 5)
+        told = [r for r in list(reports) if "about:blank#" in r]
+        shot("mother")
+
         goto(f"https://stranger.example:{HTTPS}/hurry.html")
         time.sleep(3)
         caliburn.click(680, 300)
@@ -229,8 +239,9 @@ def main():
         lines = {pid: line for pid, (line, _) in alive.items()}
         check("nothing was sent to a server with a false certificate", not [r for r in requests if r[0] == IMPOSTOR], requests)
 
-        check("a page cannot open the settings in its own place", "still here" in reports)
+        check("a page cannot open the settings or the home screen in its own place", "still here" in reports)
 
+        check("no page learns the address of the home screen", empty and moved and not told, f"opened: {empty}, left: {moved}, told: {told}")
         check("a page cannot steal a yes from a key that is being hammered", asked and not hasty, f"asked: {asked}, said yes: {hasty}")
         check("a calm yes still counts", calm, started_program.read_text() if calm else "nothing was started")
 

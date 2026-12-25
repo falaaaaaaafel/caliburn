@@ -275,6 +275,9 @@ impl App {
         if !self.page_has_keyboard() {
             return EventResult::Propagate;
         }
+        if self.at_home() {
+            return if pressed { self.key_at_home(event, modifiers) } else { EventResult::Propagate };
+        }
         let Some(view) = self.keyboard_view() else { return EventResult::Propagate };
         if pressed && !event.repeat {
             let paste = modifiers.control_key() && input::virtual_key(event.physical_key, &event.logical_key) == i32::from(b'V')
@@ -289,6 +292,24 @@ impl App {
         if is_modifier(&event.logical_key) { EventResult::Propagate } else { EventResult::PreventDefault }
     }
 
+    /// The home screen is in front, and no page.
+    pub(super) fn at_home(&self) -> bool {
+        self.strip.borrow().active_tab().is_some_and(super::strip::Tab::shows_home)
+    }
+
+    fn key_at_home(&self, event: &KeyEvent, modifiers: ModifiersState) -> EventResult {
+        if self.home_key(event, modifiers) {
+            return EventResult::PreventDefault;
+        }
+        // Whatever is typed is an address or a search. The address bar has the keyboard by the time that
+        // Slint hands on this key.
+        let is_text = event.text.as_ref().is_some_and(|text| text.chars().all(|c| !c.is_control() && c != ' '));
+        if is_text && !modifiers.control_key() && !modifiers.alt_key() && !modifiers.super_key() {
+            self.ui.invoke_focus_omnibox();
+        }
+        EventResult::Propagate
+    }
+
     /// Esc closes the topmost thing; false if there is nothing and the page should get it.
     fn escape(&self) -> bool {
         let shell = self.shell();
@@ -298,6 +319,9 @@ impl App {
         }
         if !self.ui.get_page_focused() {
             return false;
+        }
+        if self.at_home() && self.home_escape() {
+            return true;
         }
         if shell.get_find_open() {
             on_ui_thread(App::close_find);

@@ -1,0 +1,838 @@
+// The widgets of the home screen. Each fills its panel; `u` is a pixel at the usual size, so that all
+// of it grows with the window.
+import { Theme, Icons, Icon, Motion } from "theme.slint";
+import { Shell, MediaRow } from "state.slint";
+import { Home, HomeKind, HomeItem, ClockFace, HomeLink, CalendarDay } from "homestate.slint";
+
+component Words inherits Text {
+    color: Home.ink;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+component Pill inherits Rectangle {
+    in property <length> u;
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> filled: true;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30 * u;
+    min-width: row.min-width;
+    border-radius: self.height / 2;
+    background: root.filled ? Home.accent : Home.ink.with-alpha(ta.has-hover ? 0.20 : 0.12);
+    opacity: root.enabled ? 1 : 0.45;
+    animate background { duration: Motion.fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    if root.filled: Rectangle { border-radius: parent.border-radius; background: Home.on-accent.with-alpha(ta.pressed ? 0.14 : ta.has-hover ? 0.08 : 0); }
+    row := HorizontalLayout {
+        padding-left: 14 * u;
+        padding-right: 14 * u;
+        spacing: 6 * u;
+        alignment: center;
+        if root.icon != "": Icon { y: (parent.height - self.height) / 2; icon: root.icon; size: 16 * u; tint: root.filled ? Home.on-accent : Home.ink; }
+        Text { text: root.text; vertical-alignment: center; font-size: 13 * u; font-weight: 600; color: root.filled ? Home.on-accent : Home.ink; }
+    }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Round inherits Rectangle {
+    in property <length> size;
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.filled ? Home.accent : Home.ink.with-alpha(!root.enabled ? 0 : ta.pressed ? 0.22 : ta.has-hover ? 0.14 : 0);
+        transform-scale: ta.pressed && root.enabled ? 0.94 : 1;
+        animate background, transform-scale { duration: Motion.fast; easing: ease-out; }
+    }
+    Icon { icon: root.icon; size: root.size * 0.56; tint: root.filled ? Home.on-accent : root.enabled ? Home.ink : Home.ink.with-alpha(0.38); }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; clicked => { root.clicked(); } }
+}
+
+// Nothing to show yet: what it is for, and perhaps something to do about it.
+component Empty inherits VerticalLayout {
+    in property <length> u;
+    in property <string> icon;
+    in property <string> text;
+    in property <string> action;
+    callback acted();
+    alignment: center;
+    spacing: 8 * u;
+    padding: 14 * u;
+    HorizontalLayout { alignment: center; Icon { icon: root.icon; size: 26 * u; tint: Home.ink-soft; } }
+    Text { text: root.text; horizontal-alignment: center; wrap: word-wrap; font-size: 13 * u; color: Home.ink-soft; }
+    if root.action != "": HorizontalLayout { alignment: center; Pill { u: root.u; text: root.action; clicked => { root.acted(); } } }
+}
+
+component Heading inherits Words {
+    in property <length> u;
+    height: 18 * u;
+    font-size: 13 * u;
+    font-weight: 600;
+    color: Home.ink-soft;
+}
+
+// ---------------- Clock ----------------
+
+component Mark inherits Path {
+    in property <float> turn;
+    in property <float> inner;
+    in property <float> outer;
+    width: 100%;
+    height: 100%;
+    viewbox-width: 100;
+    viewbox-height: 100;
+    fill: transparent;
+    stroke-line-cap: round;
+    MoveTo { x: 50 + root.inner * sin(root.turn * 360deg); y: 50 - root.inner * cos(root.turn * 360deg); }
+    LineTo { x: 50 + root.outer * sin(root.turn * 360deg); y: 50 - root.outer * cos(root.turn * 360deg); }
+}
+
+component Dial inherits Rectangle {
+    in property <ClockFace> face;
+    in property <bool> numbers;
+    // Day and night in the cities of the world.
+    in property <bool> filled;
+    private property <float> side: 100;
+    private property <color> ground: !root.filled ? Home.ink.with-alpha(0.08) : root.face.night ? #1c1c22 : #f7f7fa;
+    private property <color> hand: !root.filled ? Home.ink : root.face.night ? #ffffff : #101014;
+    border-radius: self.width / 2;
+    background: root.ground;
+    accessible-role: image;
+    accessible-label: root.face.name + " " + root.face.time;
+
+    for n in 12: Mark {
+        turn: n / 12;
+        inner: mod(n, 3) == 0 ? 40 : 43;
+        outer: 46;
+        stroke: root.hand.with-alpha(mod(n, 3) == 0 ? 0.9 : 0.42);
+        stroke-width: root.width * (mod(n, 3) == 0 ? 0.022 : 0.014);
+    }
+    if root.numbers: Rectangle {
+        for n in 4: Text {
+            private property <int> hour: n == 0 ? 12 : n * 3;
+            x: parent.width / 2 + parent.width * 0.315 * sin(n * 90deg) - self.width / 2;
+            y: parent.height / 2 - parent.height * 0.315 * cos(n * 90deg) - self.height / 2;
+            text: self.hour;
+            font-size: root.width * 0.105;
+            font-weight: 600;
+            color: root.hand;
+        }
+    }
+    Mark { turn: root.face.hour; inner: -4; outer: 25; stroke: root.hand; stroke-width: root.width * 0.045; }
+    Mark { turn: root.face.minute; inner: -4; outer: 39; stroke: root.hand; stroke-width: root.width * 0.032; }
+    Rectangle { width: root.width * 0.075; height: self.width; border-radius: self.width / 2; background: root.filled ? #7a55d1 : Home.accent; }
+}
+
+component Clock inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    if root.size == 1: Dial {
+        width: min(parent.width, parent.height) - 20 * u;
+        height: self.width;
+        face: Home.clock;
+        numbers: true;
+    }
+    if root.size > 1: HorizontalLayout {
+        padding: 12 * u;
+        for city in Home.world: VerticalLayout {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            alignment: center;
+            spacing: 2 * u;
+            Rectangle { height: 70 * u; Dial { width: 70 * u; height: 70 * u; face: city; filled: true; } }
+            Rectangle { height: 4 * u; }
+            Words { height: 17 * u; text: city.name; horizontal-alignment: center; font-size: 13 * u; font-weight: 600; }
+            Words { height: 16 * u; text: city.time; horizontal-alignment: center; font-size: 12 * u; }
+            Words { height: 15 * u; text: city.note; horizontal-alignment: center; font-size: 11 * u; color: Home.ink-soft; }
+        }
+    }
+}
+
+// ---------------- Weather ----------------
+
+component Lines inherits Path {
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: 100%;
+    height: 100%;
+    fill: transparent;
+    stroke-line-cap: round;
+}
+
+component Sky inherits Rectangle {
+    in property <string> icon;
+    in property <length> size;
+    private property <bool> night: root.icon == "clear-night" || root.icon == "partly-night";
+    private property <bool> clear: root.icon == "clear-day" || root.icon == "clear-night";
+    private property <bool> partly: root.icon == "partly-day" || root.icon == "partly-night";
+    private property <color> sun: Home.dark ? #ffd43b : #c77700;
+    private property <color> drop: Home.dark ? #74c0fc : #1864ab;
+    private property <bool> wet: root.icon == "rain" || root.icon == "drizzle" || root.icon == "snow" || root.icon == "thunder" || root.icon == "fog";
+    width: root.size;
+    height: root.size;
+    if (root.clear || root.partly) && root.night: Icon {
+        x: root.partly ? root.size * 0.46 : root.size * 0.06;
+        y: root.partly ? root.size * 0.02 : root.size * 0.06;
+        icon: Icons.moon;
+        size: root.size * (root.partly ? 0.54 : 0.88);
+        tint: root.sun;
+    }
+    if (root.clear || root.partly) && !root.night: Rectangle {
+        private property <length> side: root.size * (root.partly ? 0.66 : 1);
+        x: root.partly ? root.size * 0.38 : 0px;
+        y: root.partly ? -root.size * 0.02 : 0px;
+        width: self.side;
+        height: self.side;
+        Rectangle { width: parent.side * 0.42; height: self.width; border-radius: self.width / 2; background: root.sun; }
+        Lines {
+            stroke: root.sun;
+            stroke-width: parent.side * 0.085;
+            commands: "M12 1.8v2.2M12 20v2.2M1.8 12H4M20 12h2.2M4.8 4.8l1.55 1.55M17.65 17.65l1.55 1.55M4.8 19.2l1.55-1.55M17.65 6.35l1.55-1.55";
+        }
+    }
+    if !root.clear: Icon {
+        x: 0px;
+        y: root.wet ? -root.size * 0.12 : root.partly ? root.size * 0.18 : root.size * 0.02;
+        size: root.size * (root.partly ? 0.86 : 0.98);
+        icon: "M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z";
+        tint: root.icon == "partly-day" || root.icon == "partly-night" ? Home.ink : Home.ink.with-alpha(0.86);
+    }
+    if root.icon == "rain" || root.icon == "drizzle": Lines {
+        stroke: root.drop;
+        stroke-width: root.size * 0.075;
+        commands: root.icon == "rain" ? "M8 18.4l-1.2 3.4M12.6 18.4l-1.2 3.4M17.2 18.4l-1.2 3.4" : "M9.6 19.2l-.6 1.7M15 19.2l-.6 1.7";
+    }
+    if root.icon == "snow": Lines { stroke: root.drop; stroke-width: root.size * 0.11; commands: "M7 19.4v.01M12 21.4v.01M17 19.4v.01"; }
+    if root.icon == "fog": Lines { stroke: Home.ink-soft; stroke-width: root.size * 0.07; commands: "M4 19.4h13M8 22.4h12"; }
+    if root.icon == "thunder": Icon { x: root.size * 0.26; y: root.size * 0.5; size: root.size * 0.5; icon: "M14 1L4 14h7l-2 9 11-14h-7.5z"; tint: root.sun; }
+}
+
+component Weather inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    if Home.weather.state != 2: Empty {
+        width: root.width;
+        height: root.height;
+        u: root.u;
+        icon: "M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z";
+        text: Home.weather.state == 0 ? (root.size == 1 ? "Weather is off" : "Weather comes from Open-Meteo, a free service. It learns the city and your IP address, nothing else.")
+            : Home.weather.state == 1 ? "Looking at the sky over " + Home.weather.city + "…" : "No weather for " + Home.weather.city + " right now";
+        action: Home.weather.state == 0 ? (root.size == 1 ? "Turn on" : "Show weather for " + Home.weather.city) : Home.weather.state == 3 ? "Try again" : "";
+        acted => { Home.do("weather-on", 0); }
+    }
+    if Home.weather.state == 2: VerticalLayout {
+        padding: 14 * u;
+        HorizontalLayout {
+            height: root.size == 1 ? 74 * u : 62 * u;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Words { height: 18 * u; text: Home.weather.city; font-size: 14 * u; font-weight: 600; }
+                Words { height: 48 * u; text: Home.weather.temperature; font-size: 42 * u; font-weight: 300; }
+            }
+            if root.size > 1: VerticalLayout {
+                alignment: start;
+                HorizontalLayout { alignment: end; spacing: 8 * u; Words { text: Home.weather.label; font-size: 13 * u; font-weight: 600; } Sky { size: 22 * u; icon: Home.weather.icon; } }
+                Words { height: 20 * u; horizontal-alignment: right; text: "H " + Home.weather.high + "  L " + Home.weather.low; font-size: 12 * u; color: Home.ink-soft; }
+            }
+        }
+        if root.size == 1: VerticalLayout {
+            alignment: end;
+            spacing: 2 * u;
+            HorizontalLayout { alignment: start; Sky { size: 22 * u; icon: Home.weather.icon; } }
+            Words { height: 18 * u; text: Home.weather.label; font-size: 13 * u; font-weight: 600; }
+            Words { height: 16 * u; text: "H " + Home.weather.high + "  L " + Home.weather.low; font-size: 12 * u; color: Home.ink-soft; }
+        }
+        if root.size > 1: HorizontalLayout {
+            padding-top: 8 * u;
+            height: 86 * u;
+            for hour in Home.hours: VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: space-between;
+                Words { height: 16 * u; horizontal-alignment: center; text: hour.time; font-size: 12 * u; color: Home.ink-soft; }
+                Rectangle { height: 24 * u; Sky { size: 22 * u; icon: hour.icon; } }
+                Words { height: 18 * u; horizontal-alignment: center; text: hour.temperature; font-size: 14 * u; font-weight: 600; }
+            }
+        }
+        if root.size > 2: VerticalLayout {
+            padding-top: 8 * u;
+            for day in Home.days: Rectangle {
+                vertical-stretch: 1;
+                Rectangle { y: 0px; height: 1px; background: Home.line; }
+                HorizontalLayout {
+                    spacing: 10 * u;
+                    Words { width: 52 * u; text: day.name; font-size: 14 * u; font-weight: 600; }
+                    Sky { y: (parent.height - self.height) / 2; size: 22 * u; icon: day.icon; }
+                    Words { width: 40 * u; horizontal-alignment: right; text: day.low; font-size: 14 * u; color: Home.ink-soft; }
+                    bar := Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 5 * u;
+                        horizontal-stretch: 1;
+                        border-radius: self.height / 2;
+                        background: Home.layer;
+                        Rectangle {
+                            x: bar.width * day.from;
+                            width: max(bar.width * (day.to - day.from), self.height);
+                            border-radius: self.height / 2;
+                            background: Home.accent;
+                        }
+                    }
+                    Words { width: 36 * u; horizontal-alignment: right; text: day.high; font-size: 14 * u; font-weight: 600; }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Calendar ----------------
+
+component Month inherits VerticalLayout {
+    in property <length> u;
+    in property <bool> arrows;
+    HorizontalLayout {
+        height: 22 * u;
+        Words { horizontal-stretch: 1; text: Home.calendar.title + (Home.calendar.year == "" ? "" : " " + Home.calendar.year); font-size: 13 * u; font-weight: 700; color: Home.accent; }
+        if !Home.calendar.current: Round { size: 22 * u; icon: Icons.history; label: "This month"; clicked => { Home.do("month", 0); } }
+        Round { size: 22 * u; icon: Icons.left; label: "Month before"; clicked => { Home.do("month", -1); } }
+        Round { size: 22 * u; icon: Icons.right; label: "Next month"; clicked => { Home.do("month", 1); } }
+    }
+    HorizontalLayout {
+        height: 18 * u;
+        for letter in Home.calendar.letters: Words { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; horizontal-alignment: center; text: letter; font-size: 10.5 * u; font-weight: 600; color: Home.ink-soft; }
+    }
+    grid := Rectangle {
+        vertical-stretch: 1;
+        private property <length> step-x: self.width / 7;
+        private property <int> weeks: max(1, ceil(Home.calendar.days.length / 7));
+        private property <length> step-y: self.height / self.weeks;
+        for day[i] in Home.calendar.days: Rectangle {
+            x: mod(i, 7) * grid.step-x;
+            y: floor(i / 7) * grid.step-y;
+            width: grid.step-x;
+            height: grid.step-y;
+            if day.today: Rectangle { width: min(parent.height, parent.width, 21 * u); height: self.width; border-radius: self.width / 2; background: Home.accent; }
+            if day.here: Text {
+                text: day.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: 11.5 * u;
+                font-weight: day.today ? 700 : 500;
+                color: day.today ? Home.on-accent : day.weekend ? Home.ink-soft : Home.ink;
+            }
+        }
+    }
+}
+
+component Calendar inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    HorizontalLayout {
+        padding: 12 * u;
+        spacing: 14 * u;
+        if root.size > 1: VerticalLayout {
+            width: root.width * 0.38;
+            alignment: start;
+            Words { height: 22 * u; text: Home.calendar.weekday; font-size: 13 * u; font-weight: 700; color: Home.accent; }
+            Words { height: 66 * u; text: Home.calendar.day; font-size: 58 * u; font-weight: 300; }
+        }
+        Month { horizontal-stretch: 1; u: root.u; }
+    }
+}
+
+// ---------------- Notes and tasks ----------------
+
+component Notes inherits Rectangle {
+    in property <length> u;
+    in property <HomeItem> item;
+    in property <bool> live;
+    private property <string> stored: root.item.text;
+    changed stored => { if (!input.has-focus) { input.text = self.stored; } }
+    public function begin() { input.focus(); }
+    VerticalLayout {
+        padding: 14 * u;
+        padding-bottom: 8 * u;
+        spacing: 4 * u;
+        Heading { u: root.u; text: "Notes"; }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, input.preferred-height + 6 * u);
+            interactive: false;
+            input := TextInput {
+                x: 0px;
+                y: 0px;
+                width: flick.width;
+                height: flick.content-height;
+                enabled: root.live;
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 14 * u;
+                color: Home.ink;
+                selection-background-color: Home.accent.with-alpha(0.40);
+                selection-foreground-color: Home.ink;
+                accessible-label: "Note";
+                init => { self.text = root.stored; }
+                edited => { Home.write-note(root.item.id, self.text); }
+                cursor-position-changed(at) => {
+                    if (at.y + flick.content-y < 0px) { flick.content-y = -at.y; }
+                    else if (at.y + 20 * u + flick.content-y > flick.height) { flick.content-y = flick.height - at.y - 20 * u; }
+                }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) { Home.do("leave", 0); return accept; }
+                    reject
+                }
+            }
+            if input.text == "": Text { x: 0px; y: 0px; text: "Write something"; font-size: 14 * u; color: Home.ink-soft; }
+        }
+    }
+}
+
+component TaskRow inherits Rectangle {
+    in property <length> u;
+    in property <string> text;
+    in property <bool> done;
+    callback ticked();
+    height: 28 * u;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.done;
+    accessible-action-default => { root.ticked(); }
+    Rectangle {
+        x: 0px;
+        width: 18 * u;
+        height: 18 * u;
+        border-radius: self.width / 2;
+        border-width: root.done ? 0px : 1.8 * u;
+        border-color: Home.ink-soft;
+        background: root.done ? Home.accent : Home.ink.with-alpha(ta.has-hover ? 0.10 : 0);
+        animate background { duration: Motion.fast; easing: ease-out; }
+        if root.done: Icon { icon: Icons.check; size: 14 * u; tint: Home.on-accent; }
+    }
+    Words { x: 28 * u; width: parent.width - self.x; height: parent.height; text: root.text; font-size: 14 * u; color: root.done ? Home.ink-soft : Home.ink; }
+    if root.done: Rectangle { x: 28 * u; height: 1px; width: min(parent.width - self.x, strike.preferred-width); background: Home.ink-soft; strike := Text { visible: false; text: root.text; font-size: 14 * u; } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.ticked(); } }
+}
+
+component Tasks inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    in property <bool> live;
+    public function begin() { input.focus(); }
+    HorizontalLayout {
+        padding: 14 * u;
+        padding-bottom: 6 * u;
+        spacing: 14 * u;
+        if root.size == 2: VerticalLayout {
+            width: 84 * u;
+            alignment: start;
+            Heading { u: root.u; text: "Tasks"; }
+            Words { height: 54 * u; text: Home.open-tasks; font-size: 46 * u; font-weight: 300; }
+            Words { height: 18 * u; text: Home.open-tasks == 0 ? "all done" : "to do"; font-size: 13 * u; color: Home.ink-soft; }
+            Rectangle { height: 6 * u; }
+            if Home.tasks.length > Home.open-tasks: HorizontalLayout { alignment: start; Pill { u: root.u * 0.85; filled: false; text: "Clear done"; clicked => { Home.do("clear-tasks", 0); } } }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.size != 2: HorizontalLayout {
+                height: 20 * u;
+                Heading { horizontal-stretch: 1; u: root.u; text: "Tasks"; }
+                Heading { u: root.u; text: Home.open-tasks > 0 ? Home.open-tasks : ""; }
+            }
+            Rectangle {
+                height: 30 * u;
+                Icon { x: 0px; icon: Icons.add; size: 18 * u; tint: Home.ink-soft; }
+                input := TextInput {
+                    x: 28 * u;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    enabled: root.live;
+                    single-line: true;
+                    vertical-alignment: center;
+                    font-size: 14 * u;
+                    color: Home.ink;
+                    selection-background-color: Home.accent.with-alpha(0.40);
+                    selection-foreground-color: Home.ink;
+                    accessible-label: "New task";
+                    accepted => { Home.add-task(self.text); self.text = ""; }
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape) { self.text = ""; Home.do("leave", 0); return accept; }
+                        reject
+                    }
+                }
+                if input.text == "": Words { x: 28 * u; width: parent.width - self.x; height: parent.height; text: "Add a task"; font-size: 14 * u; color: Home.ink-soft; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: input.has-focus ? Home.accent : Home.line; }
+            }
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, list.preferred-height);
+                list := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    padding-top: 3 * u;
+                    alignment: start;
+                    for task in Home.tasks: TaskRow { u: root.u; text: task.text; done: task.done; ticked => { Home.do("tick-task", task.id); } }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Focus timer ----------------
+
+component FocusDial inherits Rectangle {
+    in property <length> u;
+    in property <color> tone;
+    in property <bool> usable;
+    private property <float> t: clamp(Home.focus-timer.part, 0.0001, 0.9999);
+    // A second is less than can be seen.
+    animate t { duration: Theme.still || Home.focus-timer.running ? 0ms : 300ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: "Focus timer, " + Home.focus-timer.left + " left, " + (Home.focus-timer.running ? "running" : "paused");
+    accessible-action-default => { Home.do("focus-toggle", 0); }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: transparent;
+        stroke: Home.layer;
+        stroke-width: root.width * 0.065;
+        MoveTo { x: 50; y: 5; }
+        ArcTo { radius-x: 45; radius-y: 45; large-arc: true; sweep: true; x: 49.99; y: 5; }
+        Close { }
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: transparent;
+        stroke: root.tone;
+        stroke-width: root.width * 0.065;
+        stroke-line-cap: round;
+        MoveTo { x: 50; y: 5; }
+        ArcTo { radius-x: 45; radius-y: 45; large-arc: root.t > 0.5; sweep: true; x: 50 + 45 * sin(root.t * 360deg); y: 50 - 45 * cos(root.t * 360deg); }
+    }
+    VerticalLayout {
+        alignment: center;
+        Words { horizontal-alignment: center; text: Home.focus-timer.left; font-size: root.width * 0.23; font-weight: 500; }
+        if root.usable: HorizontalLayout { alignment: center; Icon { icon: Home.focus-timer.running ? Icons.pause : Icons.play; size: 20 * u; tint: Home.ink-soft; } }
+    }
+    TouchArea { enabled: root.usable; mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; clicked => { Home.do("focus-toggle", 0); } }
+}
+
+component Focus inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    private property <string> name: Home.focus-timer.resting ? "Rest" : "Focus";
+    private property <color> tone: Home.focus-timer.resting ? (Home.dark ? #8fd9a0 : #1e7a3d) : Home.accent;
+    if root.size == 1: FocusDial { width: min(root.width, root.height) - 28 * u; height: self.width; u: root.u; tone: root.tone; usable: true; }
+    if root.size > 1: HorizontalLayout {
+        padding: 16 * u;
+        spacing: 20 * u;
+        Rectangle { width: root.height - 32 * u; FocusDial { width: parent.width; height: parent.width; u: root.u; tone: root.tone; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4 * u;
+            Words { height: 24 * u; text: root.name; font-size: 18 * u; font-weight: 600; }
+            Words { height: 18 * u; text: Home.focus-timer.rounds == 0 ? "25 minutes, then a rest" : Home.focus-timer.rounds == 1 ? "1 round today" : Home.focus-timer.rounds + " rounds today"; font-size: 13 * u; color: Home.ink-soft; }
+            Rectangle { height: 6 * u; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8 * u;
+                Pill { u: root.u; icon: Home.focus-timer.running ? Icons.pause : Icons.play; text: Home.focus-timer.running ? "Pause" : Home.focus-timer.begun ? "Go on" : "Start"; clicked => { Home.do("focus-toggle", 0); } }
+                if Home.focus-timer.begun || Home.focus-timer.resting: Pill { u: root.u; filled: false; text: Home.focus-timer.resting ? "Skip" : "Reset"; clicked => { Home.do("focus-reset", 0); } }
+            }
+        }
+    }
+}
+
+// ---------------- Music ----------------
+
+component Cover inherits Rectangle {
+    in property <MediaRow> song;
+    border-radius: self.width * 0.14;
+    background: Home.layer;
+    clip: true;
+    if root.song.has-art: Image { width: 100%; height: 100%; source: root.song.thumb; image-fit: cover; }
+    if !root.song.has-art: Icon { icon: Icons.music; size: root.width * 0.46; tint: Home.ink-soft; }
+}
+
+component Music inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    private property <bool> there: Shell.media.length > 0;
+    private property <MediaRow> song: Shell.media[0];
+    if !root.there: Empty { width: root.width; height: root.height; u: root.u; icon: Icons.music; text: root.size == 1 ? "Nothing is playing" : "Music and videos from any tab show up here"; }
+    if root.there && root.size == 1: VerticalLayout {
+        padding: 14 * u;
+        spacing: 2 * u;
+        HorizontalLayout {
+            Cover { width: 72 * u; height: 72 * u; song: root.song; }
+            Rectangle { }
+            VerticalLayout { alignment: start; Round { size: 38 * u; filled: true; icon: root.song.playing ? Icons.pause : Icons.play; label: root.song.playing ? "Pause" : "Play"; clicked => { Shell.item("media-toggle", root.song.view); } } }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Words { height: 19 * u; text: root.song.title; font-size: 14 * u; font-weight: 600; }
+        Words { height: 17 * u; text: root.song.artist; font-size: 12 * u; color: Home.ink-soft; }
+    }
+    if root.there && root.size > 1: HorizontalLayout {
+        padding: 16 * u;
+        spacing: 16 * u;
+        Cover { width: root.height - 32 * u; song: root.song; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Words { height: 22 * u; text: root.song.title; font-size: 16 * u; font-weight: 600; }
+            Words { height: 19 * u; text: root.song.artist; font-size: 13 * u; color: Home.ink-soft; }
+            Rectangle { vertical-stretch: 1; }
+            Rectangle {
+                height: 4 * u;
+                border-radius: 2 * u;
+                background: Home.layer;
+                visible: root.song.duration > 0;
+                Rectangle { x: 0px; width: parent.width * clamp(root.song.position / max(root.song.duration, 1), 0, 1); border-radius: 2 * u; background: Home.accent; }
+            }
+            Rectangle { height: 8 * u; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 14 * u;
+                Round { y: 3 * u; size: 36 * u; icon: Icons.skip-previous; label: "Previous"; enabled: root.song.previous; clicked => { Shell.item("media-previous", root.song.view); } }
+                Round { size: 42 * u; filled: true; icon: root.song.playing ? Icons.pause : Icons.play; label: root.song.playing ? "Pause" : "Play"; clicked => { Shell.item("media-toggle", root.song.view); } }
+                Round { y: 3 * u; size: 36 * u; icon: Icons.skip-next; label: "Next"; enabled: root.song.next; clicked => { Shell.item("media-next", root.song.view); } }
+            }
+        }
+    }
+}
+
+// ---------------- Downloads ----------------
+
+component Downloads inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    private property <int> room: root.size > 2 ? 6 : 2;
+    if Home.downloads.length == 0: Empty { width: root.width; height: root.height; u: root.u; icon: Icons.download; text: "Your downloads show up here"; }
+    if Home.downloads.length > 0: VerticalLayout {
+        padding: 14 * u;
+        spacing: 6 * u;
+        alignment: start;
+        Heading { u: root.u; text: "Downloads"; }
+        for file[i] in Home.downloads: Rectangle {
+            visible: i < root.room;
+            height: self.visible ? 52 * u : 0px;
+            accessible-role: list-item;
+            accessible-label: file.name + ", " + file.detail;
+            HorizontalLayout {
+                spacing: 12 * u;
+                Rectangle {
+                    y: 6 * u;
+                    width: 36 * u;
+                    height: 36 * u;
+                    border-radius: 10 * u;
+                    background: Home.layer;
+                    Icon { icon: file.failed ? Icons.warning : file.running ? Icons.download : Icons.check; size: 20 * u; tint: Home.ink; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2 * u;
+                    Words { height: 18 * u; text: file.name; font-size: 14 * u; font-weight: 600; }
+                    Words { height: 16 * u; text: file.detail; font-size: 12 * u; color: Home.ink-soft; }
+                    if file.running: Rectangle {
+                        height: 4 * u;
+                        border-radius: 2 * u;
+                        background: Home.layer;
+                        Rectangle { x: 0px; width: parent.width * clamp(file.progress, 0, 1); border-radius: 2 * u; background: Home.accent; }
+                    }
+                }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { Home.do("downloads", 0); } }
+        }
+    }
+}
+
+// ---------------- Caliburn itself ----------------
+
+component Figure inherits VerticalLayout {
+    in property <length> u;
+    in property <string> icon;
+    in property <string> name;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> note;
+    in property <float> part: -1;
+    alignment: space-between;
+    HorizontalLayout {
+        height: 20 * u;
+        spacing: 6 * u;
+        Icon { y: (parent.height - self.height) / 2; icon: root.icon; size: 16 * u; tint: Home.accent; }
+        Words { horizontal-stretch: 1; min-width: 0px; text: root.name; font-size: 13 * u; font-weight: 600; color: Home.ink-soft; }
+    }
+    HorizontalLayout {
+        height: 44 * u;
+        spacing: 4 * u;
+        alignment: start;
+        Text { text: root.value; vertical-alignment: bottom; font-size: 34 * u; font-weight: 500; color: Home.ink; }
+        Text { text: root.unit; vertical-alignment: bottom; font-size: 14 * u; font-weight: 600; color: Home.ink-soft; }
+    }
+    if root.part >= 0: Rectangle {
+        height: 5 * u;
+        border-radius: self.height / 2;
+        background: Home.layer;
+        Rectangle { x: 0px; width: max(parent.width * clamp(root.part, 0, 1), self.height); border-radius: self.height / 2; background: Home.accent; }
+    }
+    Words { height: 17 * u; text: root.note; font-size: 12 * u; color: Home.ink-soft; }
+}
+
+component Statistics inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    HorizontalLayout {
+        padding: 16 * u;
+        spacing: 14 * u;
+        Figure { horizontal-stretch: 1; preferred-width: 0px; u: root.u; icon: Icons.memory; name: "Memory"; value: Home.statistics.memory; unit: Home.statistics.memory-unit; part: Home.statistics.memory-part; note: Home.statistics.memory-note; }
+        if root.size > 1: Rectangle { width: 1px; background: Home.line; }
+        if root.size > 1: Figure { horizontal-stretch: 1; preferred-width: 0px; u: root.u; icon: Icons.shield; name: "Blocked"; value: Home.statistics.blocked; note: Home.statistics.blocked-note; }
+        if root.size > 1: Rectangle { width: 1px; background: Home.line; }
+        if root.size > 1: Figure { horizontal-stretch: 1; preferred-width: 0px; u: root.u; icon: Icons.moon; name: "Asleep"; value: Home.statistics.sleeping; note: Home.statistics.tabs-note; }
+    }
+}
+
+// ---------------- Links ----------------
+
+component Recent inherits Rectangle {
+    in property <length> u;
+    in property <int> size;
+    private property <int> room: root.size > 2 ? 9 : 3;
+    if Home.recent.length == 0: Empty { width: root.width; height: root.height; u: root.u; icon: Icons.history; text: "Tabs you close show up here"; }
+    if Home.recent.length > 0: VerticalLayout {
+        padding: 14 * u;
+        padding-left: 8 * u;
+        padding-right: 8 * u;
+        alignment: start;
+        Rectangle { height: 22 * u; Heading { x: 6 * u; width: parent.width - 12 * u; u: root.u; text: "Recently closed"; } }
+        for link[i] in Home.recent: Rectangle {
+            visible: i < root.room;
+            height: self.visible ? 38 * u : 0px;
+            border-radius: 12 * u;
+            background: Home.ink.with-alpha(ta.has-hover ? 0.10 : 0);
+            animate background { duration: Motion.fast; easing: ease-out; }
+            accessible-role: button;
+            accessible-label: "Open again: " + link.title;
+            accessible-action-default => { Home.do("reopen", link.id); }
+            HorizontalLayout {
+                padding-left: 6 * u;
+                padding-right: 8 * u;
+                spacing: 10 * u;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 24 * u;
+                    height: 24 * u;
+                    border-radius: 7 * u;
+                    background: Home.layer;
+                    if link.has-icon: Image { width: 16 * u; height: 16 * u; source: link.icon; image-fit: contain; }
+                    if !link.has-icon: Text { text: link.letter; font-size: 12 * u; font-weight: 700; color: Home.ink; }
+                }
+                Words { horizontal-stretch: 1; min-width: 0px; text: link.title; font-size: 13.5 * u; font-weight: 500; }
+                Words { max-width: root.width * 0.34; text: link.place; font-size: 12 * u; color: Home.ink-soft; }
+            }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { Home.do("reopen", link.id); } }
+        }
+    }
+}
+
+component Suggested inherits Rectangle {
+    in property <length> u;
+    in property <int> surface;
+    // In that half of the window.
+    function go(link: int) { Home.do("touched", root.surface); Home.do("suggestion", link); }
+    in property <int> size;
+    private property <int> room: root.size > 2 ? 16 : 8;
+    private property <length> step-x: (root.width - 16 * u) / 4;
+    private property <length> step-y: (root.height - 16 * u) / (root.size > 2 ? 4 : 2);
+    if Home.suggested.length == 0: Empty { width: root.width; height: root.height; u: root.u; icon: Icons.star-outline; text: "Sites you often visit show up here"; }
+    for link[i] in Home.suggested: Rectangle {
+        visible: i < root.room;
+        x: 8 * u + mod(i, 4) * root.step-x;
+        y: 8 * u + floor(i / 4) * root.step-y;
+        width: root.step-x;
+        height: root.step-y;
+        accessible-role: button;
+        accessible-label: link.title;
+        accessible-action-default => { root.go(link.id); }
+        Image {
+            private property <length> side: 46 * u / 0.8;
+            y: (parent.height - 46 * u - 18 * u) / 2 - (self.side - 46 * u) / 2;
+            width: self.side;
+            height: self.side;
+            source: link.tile;
+            image-fit: fill;
+            transform-scale: ta.pressed ? 0.94 : ta.has-hover ? 1.05 : 1;
+            animate transform-scale { duration: Motion.fast; easing: ease-out; }
+            if link.letter != "": Text { text: link.letter; font-size: 21 * u; font-weight: 600; color: #ffffff; }
+        }
+        Words { y: (parent.height + 46 * u - 18 * u) / 2 + 3 * u; width: parent.width - 6 * u; height: 16 * u; horizontal-alignment: center; text: link.title; font-size: 11.5 * u; }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.go(link.id); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle) { Home.do("suggestion-aside", link.id); }
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Home.do("suggestion-menu", link.id); }
+            }
+        }
+    }
+}
+
+export component WidgetFace inherits Rectangle {
+    in property <HomeItem> item;
+    in property <length> u;
+    in property <int> surface;
+    // It can be used, not only looked at.
+    in property <bool> live: true;
+    // How the keyboard gets into it.
+    in property <bool> wanted;
+    if root.item.kind == HomeKind.clock: Clock { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.weather: Weather { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.calendar: Calendar { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.notes: Notes {
+        width: 100%;
+        height: 100%;
+        u: root.u;
+        item: root.item;
+        live: root.live;
+        private property <bool> wanted: root.wanted;
+        changed wanted => { if (self.wanted) { self.begin(); } }
+    }
+    if root.item.kind == HomeKind.tasks: Tasks {
+        width: 100%;
+        height: 100%;
+        u: root.u;
+        size: root.item.size;
+        live: root.live;
+        private property <bool> wanted: root.wanted;
+        changed wanted => { if (self.wanted) { self.begin(); } }
+    }
+    if root.item.kind == HomeKind.focus: Focus { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.music: Music { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.downloads: Downloads { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.statistics: Statistics { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.recent: Recent { width: 100%; height: 100%; u: root.u; size: root.item.size; }
+    if root.item.kind == HomeKind.suggested: Suggested { width: 100%; height: 100%; u: root.u; size: root.item.size; surface: root.surface; }
+}

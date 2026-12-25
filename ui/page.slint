@@ -1,6 +1,7 @@
 // Web pages: the frames Chromium renders, and the pointer events they need.
 import { Theme, Icons, Icon, IconButton, ReloadButton, TonalButton, LinearProgress, Motion } from "theme.slint";
 import { Shell, Pane } from "state.slint";
+import { HomeSheet, Splash, Shrinking } from "home.slint";
 
 export component WebSurface inherits Rectangle {
     in property <int> surface;
@@ -61,6 +62,7 @@ component PaneBar inherits Rectangle {
             property <string> address: root.pane.url;
             changed address => { if (!input.has-focus) { input.text = self.address; } }
             init => { input.text = self.address; }
+            if input.text == "": Text { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; overflow: elide; text: "Search or enter address"; font-size: Theme.label-lg; color: Theme.on-surface-variant; }
             input := TextInput {
                 x: 12px;
                 width: parent.width - 24px;
@@ -83,7 +85,15 @@ component PaneView inherits Rectangle {
     in property <int> index;
     in property <Pane> pane;
     in property <length> dock;
+    // Where this is in the window.
+    in property <length> at-x;
+    in property <length> at-y;
     private property <bool> split: Shell.panes.length > 1;
+    // The home screen stays until the page that takes its place has something to show, and melts away.
+    private property <float> home-t: root.pane.home ? 1 : 0;
+    animate home-t { duration: root.pane.home ? 0ms : Motion.exit; easing: ease-out; }
+    private property <float> splash-t: root.pane.splash ? 1 : 0;
+    animate splash-t { duration: root.pane.splash ? 0ms : Motion.exit; easing: ease-out; }
     background: Theme.surface;
     VerticalLayout {
         if root.split && !Shell.fullscreen: PaneBar { index: root.index; pane: root.pane; }
@@ -101,6 +111,11 @@ component PaneView inherits Rectangle {
                 source-clip-height: 1;
                 image-fit: fill;
             }
+            if root.home-t > 0: Rectangle {
+                opacity: root.home-t;
+                HomeSheet { width: 100%; height: 100%; surface: root.index; live: root.pane.home; at-x: root.at-x; at-y: root.at-y + parent.y; }
+            }
+            if root.splash-t > 0: Splash { opacity: root.splash-t; TouchArea { scroll-event => { accept } } }
             if root.pane.crashed: Rectangle {
                 background: Theme.surface;
                 VerticalLayout {
@@ -135,6 +150,8 @@ export component PageArea inherits Rectangle {
         index: i;
         pane: pane;
         dock: root.dock;
+        at-x: root.x + self.x;
+        at-y: root.y;
     }
     if root.split: Rectangle {
         x: root.first;
@@ -166,13 +183,18 @@ component TurnedPage inherits Rectangle {
     in property <length> page-width;
     in property <length> page-height;
     in property <float> size: 1;
+    // The home screen has no picture; it is there itself.
+    in property <bool> home;
+    in property <length> at-x;
+    in property <length> at-y;
     clip: true;
     background: Theme.surface;
-    Image { x: 0px; y: 0px; width: root.page-width * root.size; height: root.page-height * root.size; source: root.page; image-fit: fill; }
+    if !root.home: Image { x: 0px; y: 0px; width: root.page-width * root.size; height: root.page-height * root.size; source: root.page; image-fit: fill; }
+    if root.home: HomeSheet { surface: 0; live: false; at-x: root.at-x; at-y: root.at-y; }
 }
 
-component OldPage inherits TurnedPage { page: Shell.turn.page; page-width: Shell.turn.width; page-height: Shell.turn.height; }
-component NewPage inherits TurnedPage { page: Shell.frames[0].page; page-width: Shell.frames[0].width; page-height: Shell.frames[0].height; }
+component OldPage inherits TurnedPage { page: Shell.turn.page; page-width: Shell.turn.width; page-height: Shell.turn.height; home: Shell.turn.home; }
+component NewPage inherits TurnedPage { page: Shell.frames[0].page; page-width: Shell.frames[0].width; page-height: Shell.frames[0].height; home: Shell.panes[0].home; }
 
 // The way from one page to another, drawn over the pages: only pictures move, so nothing has to be
 // laid out or painted again, and the new page can be used from the start.
@@ -184,7 +206,7 @@ export component PageTurn inherits Rectangle {
     in property <length> old-y;
     in property <length> new-x;
     in property <length> new-y;
-    private property <bool> over: Shell.turn.kind > 1;
+    private property <bool> stacked: Shell.turn.kind == 2 || Shell.turn.kind == 3;
     // The one that lies under the other gets a little smaller and darker.
     private property <float> back: Shell.turn.kind == 2 ? root.t : 1 - root.t;
     private property <float> size: 1 - 0.06 * root.back;
@@ -192,12 +214,23 @@ export component PageTurn inherits Rectangle {
     clip: true;
     background: Theme.surface-container;
 
-    if !root.over: OldPage { x: root.old-x; width: root.width; height: root.height; }
-    if !root.over: NewPage { x: root.new-x; width: root.width; height: root.height; }
+    if Shell.turn.kind < 2: OldPage { x: root.old-x; width: root.width; height: root.height; at-x: root.x; at-y: root.y; }
+    if Shell.turn.kind < 2: NewPage { x: root.new-x; width: root.width; height: root.height; at-x: root.x; at-y: root.y; }
 
-    if Shell.turn.kind == 2: OldPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; }
-    if Shell.turn.kind == 3: NewPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; }
-    if root.over: Rectangle { background: Colors.black.with-alpha(0.35 * root.back); }
-    if Shell.turn.kind == 2: NewPage { x: 0px; y: root.new-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); }
-    if Shell.turn.kind == 3: OldPage { x: 0px; y: root.old-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); }
+    if Shell.turn.kind == 2: OldPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; at-x: root.x; at-y: root.y; }
+    if Shell.turn.kind == 3: NewPage { x: root.width * (1 - root.size) / 2; y: root.height * (1 - root.size) / 2; width: root.width * root.size; height: root.height * root.size; size: root.size; border-radius: root.round * root.back; at-x: root.x; at-y: root.y; }
+    if root.stacked: Rectangle { background: Colors.black.with-alpha(0.35 * root.back); }
+    if Shell.turn.kind == 2: NewPage { x: 0px; y: root.new-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); at-x: root.x; at-y: root.y; }
+    if Shell.turn.kind == 3: OldPage { x: 0px; y: root.old-y; width: root.width; height: root.height; border-radius: min(root.round, self.y); at-x: root.x; at-y: root.y; }
+
+    // An icon and its page.
+    if Shell.turn.kind > 3: HomeSheet {
+        surface: 0;
+        live: false;
+        at-x: root.x;
+        at-y: root.y;
+        shown: Shell.turn.kind == 4 ? 1 - clamp(root.t * 1.4, 0, 0.996) : clamp(root.t * 1.4 - 0.4, 0.004, 1);
+    }
+    if Shell.turn.kind == 4: Splash { t: root.t; }
+    if Shell.turn.kind == 5: Shrinking { t: root.t; page: Shell.turn.page; page-width: Shell.turn.width; page-height: Shell.turn.height; }
 }
