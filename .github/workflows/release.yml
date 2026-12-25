@@ -114,6 +114,16 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      # To try a build by hand without the other packages.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.ref_type != 'tag'
+        with:
+          name: caliburn-arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
   release:
     name: Publish GitHub Release
     needs: build

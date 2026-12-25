@@ -36,7 +36,7 @@ use cef_engine::{Launch, Started};
 use profiles::Profiles;
 
 #[derive(Parser, Debug)]
-#[command(name = "caliburn", version, about = "A Material You web browser for Linux, built on Chromium")]
+#[command(name = "caliburn", version, about = "A web browser for Linux that puts safety first, built on Chromium")]
 struct Cli {
     /// Address or search terms to open.
     url: Vec<String>,
@@ -115,6 +115,69 @@ fn sandbox_fix() -> &'static str {
     }
 }
 
+/// Whether Chromium can keep the key of its cookies in the keyring; `None` if the user does not want to
+/// start. Chromium deletes the cookies it has no key for, so the keyring is opened before it starts.
+fn open_keyring(services: &services::Services) -> Result<Option<bool>> {
+    use vault::keyring::{self, Error};
+    const SEALED: &str = "cookies_sealed";
+    let there = keyring::exists();
+    // The running Caliburn has asked already.
+    if services.profiles.in_use(&services.profile_id) {
+        return Ok(Some(there));
+    }
+    let sealed = services::db().setting(SEALED)?.is_some();
+    loop {
+        let opened = if keyring::exists() { keyring::open() } else { Err(Error::NoBus("none is installed".into())) };
+        match opened {
+            Ok(()) => {
+                if !sealed {
+                    services::db().set_setting(SEALED, "1")?;
+                }
+                return Ok(Some(true));
+            }
+            Err(Error::Locked(_) | Error::Timeout) => {}
+            Err(_) if sealed => {}
+            // This computer has never had one that works.
+            Err(_) => return Ok(Some(false)),
+        }
+        match ask_about_keyring(sealed)? {
+            Answer::Again => {}
+            Answer::Without => {
+                services::db().remove_setting(SEALED)?;
+                return Ok(Some(false));
+            }
+            Answer::Leave => return Ok(None),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Again,
+    Without,
+    Leave,
+}
+
+/// `sealed`: there are cookies that only the keyring can open.
+fn ask_about_keyring(sealed: bool) -> Result<Answer> {
+    use slint::ComponentHandle as _;
+    let window = ui::KeyringClosed::new()?;
+    window.set_sealed(sealed);
+    let answer = std::rc::Rc::new(std::cell::Cell::new(Answer::Leave));
+    let reply = |with: Answer| {
+        let answer = answer.clone();
+        move || {
+            answer.set(with);
+            let _ = slint::quit_event_loop();
+        }
+    };
+    window.on_again(reply(Answer::Again));
+    window.on_without(reply(Answer::Without));
+    window.on_leave(reply(Answer::Leave));
+    window.run()?;
+    Ok(answer.get())
+}
+
 /// Install the desktop entry and icon if missing, off the start-up path.
 fn services_integration() {
     std::thread::spawn(system::desktop::ensure_desktop_integration);
@@ -148,10 +211,11 @@ fn run(cli: &Cli) -> Result<()> {
     let services = services::init(profiles, &profile)?;
     let _ = services.profiles.set_last_used(&profile.id);
     let config = services.config();
+    let Some(keyring) = open_keyring(services)? else { return Ok(()) };
     let launch = Launch {
         hardware: config.engine.hardware_acceleration && !cli.disable_gpu,
         extensions: !services::db().chrome_extensions()?.is_empty(),
-        keyring: vault::keyring::exists(),
+        keyring,
         user_agent: config.engine.custom_user_agent.clone(),
         widevine: config.engine.widevine_path.clone(),
     };
@@ -220,7 +284,32 @@ fn run_window(services: &'static services::Services, start: app::Start) -> Resul
             eprintln!("caliburn: clicking a notification does not bring its page to the front: {err}");
         }
     });
+    services.runtime.spawn(async {
+        if let Err(err) = end_with_session().await {
+            eprintln!("caliburn: a session that ends takes the last changes with it: {err}");
+        }
+    });
     slint::run_event_loop_until_quit()?;
+    Ok(())
+}
+
+/// When the user logs out, or stops it in a terminal: close as if the user had closed every window, so
+/// that everything is saved. Chromium must have started.
+async fn end_with_session() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Chromium's own handlers end the program before the last cookies are on the disk, also with
+    // `disable_signal_handlers`, and what is there is called along with ours.
+    for number in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the default needs nothing of ours.
+        unsafe { libc::signal(number, libc::SIG_DFL) };
+    }
+    let (mut end, mut stop, mut gone) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?, signal(SignalKind::hangup())?);
+    tokio::select! {
+        _ = end.recv() => {}
+        _ = stop.recv() => {}
+        _ = gone.recv() => {}
+    }
+    app::quit_all();
     Ok(())
 }
 

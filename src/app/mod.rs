@@ -179,6 +179,11 @@ pub fn notify_error(message: String) {
     on_ui_thread(move |app| app.error(&message));
 }
 
+/// Close every window, as if the user had.
+pub fn quit_all() {
+    on_every_window(App::quit);
+}
+
 /// Every open page.
 pub async fn tab_views() -> Vec<View> {
     let (tx, rx) = tokio::sync::oneshot::channel();

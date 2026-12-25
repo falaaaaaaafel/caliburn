@@ -539,20 +539,42 @@ pub mod keyring {
         rx.recv_timeout(Duration::from_secs(120)).map_err(|_| Error::Timeout)?
     }
 
+    fn connect(encryption: EncryptionType) -> Result<SecretService<'static>> {
+        SecretService::connect(encryption).map_err(|e| match classify(e) {
+            Error::Other(why) => Error::NoBus(why),
+            other => other,
+        })
+    }
+
+    /// Whatever stops the unlock (dismissed prompt, denied, bus error) leaves it locked.
+    fn unlock(collection: &Collection) -> Result<()> {
+        if collection.is_locked().map_err(classify)? {
+            collection.unlock().map_err(|e| Error::Locked(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Open the default collection, or make one if there is none. The keyring asks the user where it has to.
+    pub fn open() -> Result<()> {
+        on_thread(|| {
+            // Nothing secret goes over the bus.
+            let service = connect(EncryptionType::Plain)?;
+            match service.get_default_collection().map_err(classify) {
+                Ok(collection) => unlock(&collection),
+                Err(Error::NoItem) => service.create_collection("Default keyring", "default").map(drop).map_err(|e| Error::Locked(e.to_string())),
+                Err(other) => Err(other),
+            }
+        })
+    }
+
     fn run<T: Send + 'static>(f: impl FnOnce(&Collection) -> Result<T> + Send + 'static) -> Result<T> {
         on_thread(move || {
-            let service = SecretService::connect(EncryptionType::Dh).map_err(|e| match classify(e) {
-                Error::Other(why) => Error::NoBus(why),
-                other => other,
-            })?;
+            let service = connect(EncryptionType::Dh)?;
             let collection = service.get_default_collection().map_err(|e| match classify(e) {
                 Error::NoItem => Error::Other("there is no default keyring collection".into()),
                 other => other,
             })?;
-            if collection.is_locked().map_err(classify)? {
-                // Whatever stops the unlock (dismissed prompt, denied, bus error) leaves it locked.
-                collection.unlock().map_err(|e| Error::Locked(e.to_string()))?;
-            }
+            unlock(&collection)?;
             f(&collection)
         })
     }

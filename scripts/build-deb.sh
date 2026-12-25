@@ -50,7 +50,7 @@ Maintainer: Caliburn contributors <noreply@github.com>
 Depends: ${joined%, }
 Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, polkitd | policykit-1
 Homepage: https://github.com/falaaaaaaafel/caliburn
-Description: Material You web browser for Linux
+Description: Web browser for Linux that puts safety first
  Caliburn is a fast, private web browser with a Slint interface over an
  offscreen-rendered Chromium (CEF). It has per-profile data with custom
  avatars, a one-click importer for Firefox, Chrome and Brave, encrypted

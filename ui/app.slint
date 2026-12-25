@@ -17,9 +17,9 @@ import { AppHeader } from "appheader.slint";
 import { Spaces, SpaceRow, SpaceNotice } from "spaces.slint";
 import { WebHidPickerDialog, InstallDialog, BookmarkDialog } from "dialogs.slint";
 import { Popovers, PromptDialog, Notices } from "popovers.slint";
-import { SandboxRefused } from "refused.slint";
+import { KeyringClosed, SandboxRefused } from "refused.slint";
 
-export { SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm, Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph, Spaces, SpaceRow, SpaceNotice }
+export { KeyringClosed, SandboxRefused, Glass, IslandGlass, PageColors, GlassShape, GlassPicture, Theme, Icons, Shell, TabDrag, Popover, TabRow, Card, Pane, Frame, Suggestion, LinkRow, ExtensionButton, DownloadRow, MediaRow, PermissionRow, ProfileRow, MenuRow, AccountRow, Prompt, HidRow, HidPicker, InstallOffer, BookmarkEdit, Turn, RecordingRow, Alarm, Home, HomeKind, HomeItem, HomeGrid, ClockFace, CalendarDay, CalendarMonth, WeatherNow, WeatherHour, WeatherDay, HomeTask, FocusTimer, HomeStatistics, HomeLink, HomeDownload, GalleryEntry, HomeTheme, HomeMorph, Spaces, SpaceRow, SpaceNotice }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Caliburn";

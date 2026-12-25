@@ -52,7 +52,9 @@ impl Channel {
         self.context.store(0, Ordering::Relaxed);
         lock(&self.origins).clear();
         *lock(&self.frames) = Frames::default();
-        for (_, reply) in lock(&self.pending).drain() {
+        // Not while the list is held: a reply may send the next command.
+        let waiting = std::mem::take(&mut *lock(&self.pending));
+        for (_, reply) in waiting {
             reply(Err("the page was closed".into()));
         }
     }
@@ -277,8 +279,12 @@ pub fn call(
         let sent = view.browser().and_then(|b| b.host()).is_some_and(|host| {
             host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 1
         });
-        if !sent && let Some(reply) = lock(&view.cdp.pending).remove(&id) {
-            reply(Err("the page is not available".into()));
+        if !sent {
+            // The list is free again before the reply runs, which may send the next command.
+            let reply = lock(&view.cdp.pending).remove(&id);
+            if let Some(reply) = reply {
+                reply(Err("the page is not available".into()));
+            }
         }
     };
     // Always queued: a command sent from inside an observer callback re-enters CEF.
@@ -401,5 +407,22 @@ fn received(view: &View, mut message: Value) {
         }
         Some("Inspector.targetCrashed") => emit(EngineEvent::Crashed { view: view.id }),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_reply_to_a_closed_page_may_send_the_next_command() {
+        let channel = Arc::new(Channel::default());
+        let (again, told) = (channel.clone(), Arc::new(AtomicBool::new(false)));
+        let heard = told.clone();
+        let reply = move |answer: Result<Value, String>| heard.store(answer.is_err() && again.pending.try_lock().is_ok(), Ordering::Relaxed);
+        lock(&channel.pending).insert(1, Box::new(reply));
+        channel.close();
+        assert!(told.load(Ordering::Relaxed));
     }
 }

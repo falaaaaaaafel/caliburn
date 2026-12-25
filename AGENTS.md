@@ -19,6 +19,7 @@ tests/attacks/run.py target/debug/caliburn          # hostile pages against a re
 tests/attacks/run.py target/debug/caliburn --space  # the same inside a second space
 tests/spaces/run.py target/debug/caliburn           # pages and an extension look for things of another space
 tests/spaces/places.py target/debug/caliburn        # pages and an extension try to get at a site that has a space of its own
+tests/keyring/run.py target/debug/caliburn          # a locked, refused and opened keyring; needs gnome-keyring and gcr, not on GitHub
 tests/memory/run.py target/release/caliburn         # a video and more tabs in 1100 MB; also with --spaces
 tests/laptop/run.py target/release/caliburn         # start, motion, rest and memory on a real desktop (Hyprland or Sway), not on GitHub
 ```
@@ -37,6 +38,7 @@ These are decisions, not defaults. Do not weaken one to save memory, to make a s
 - An address that a page chose is only fetched with `system::net::public_client`, never with `plain_client`.
 - A picture that others made is only unpacked with limits, by `system::pictures` or the `image` crate, never by Slint: an SVG can make Slint's loader open any file on the computer. Caliburn draws no SVG from outside. Chromium does, in the process of the page it came with (`cef_engine/icon.rs`).
 - A secret is never written next to what it opens. Without a keyring or a master password the vault refuses to save.
+- Chromium only starts once the keyring is open or the user chose to go on without it (`main::open_keyring`). With a keyring that stays locked, Chromium saves cookies with a key that everybody knows and deletes those it cannot read.
 - A page of Caliburn's own may only make the calls listed in `app::api::may_call`. Add to that list only what the page needs.
 - The DevTools pipe exists only if an extension is installed (`Launch::extensions`).
 - A site the user does not know runs without the just-in-time compiler (`Sites::trusts`). Only the user can make a site known: with a bookmark, a login or the switch in the site panel. Hosts where anybody can publish do not go into `well_known.rs`.
@@ -65,6 +67,10 @@ Three thread worlds, crossed only in these ways:
 | anything → Slint thread (`app/`) | `cef_engine::emit(EngineEvent)`, handled in `app/engine_events.rs`; or `on_ui_thread` / `on_view` / `on_every_window` |
 | anything → CEF UI thread | `cef_engine::on_ui`, `View::with_host` |
 | anything → background | `services::get().runtime` (tokio) |
+
+`main::end_with_session` replaces Chromium's signal handlers, which end the program before the last cookies are saved.
+
+Never call back while a list is locked (`lock(&list).drain()`, `if let Some(f) = lock(&list).remove(..)`): take it out first.
 
 CEF runs its own UI thread (`multi_threaded_message_loop`); CEF callbacks are in `cef_engine/client.rs`. Some run on CEF's IO thread and must not block.
 

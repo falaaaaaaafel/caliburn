@@ -1,5 +1,5 @@
-// Shown instead of the browser when Chromium's sandbox cannot run.
-import { Theme, FilledButton } from "theme.slint";
+// Shown instead of the browser when it cannot start.
+import { Theme, FilledButton, TextButton, DialogKeys } from "theme.slint";
 
 export component SandboxRefused inherits Window {
     in property <string> reason;
@@ -25,5 +25,36 @@ export component SandboxRefused inherits Window {
             }
         }
         HorizontalLayout { alignment: end; FilledButton { text: "Close"; clicked => { root.quit(); } } }
+    }
+}
+
+export component KeyringClosed inherits Window {
+    // There are cookies that only the keyring can open.
+    in property <bool> sealed;
+    callback again();
+    callback without();
+    callback leave();
+    title: "Caliburn";
+    preferred-width: 520px;
+    background: Theme.surface;
+    default-font-size: Theme.body-md;
+    forward-focus: keys;
+    keys := DialogKeys {
+        stops: 2;
+        pressed => { if (self.at == 0) { root.again(); } else { root.without(); } }
+        cancelled => { root.leave(); }
+    }
+    VerticalLayout {
+        padding: 28px;
+        spacing: 16px;
+        Text { text: "Your keyring did not open"; font-size: Theme.title-lg; font-weight: 600; color: Theme.on-surface; }
+        Text { text: "It holds the key to your cookies, which keep you signed in to sites. Enter its password when it asks for it."; wrap: word-wrap; color: Theme.on-surface-variant; }
+        Text { text: root.sealed ? "If you start without it, you are signed out of every site, and new cookies are saved without its protection." : "If you start without it, your cookies are saved without its protection."; wrap: word-wrap; color: Theme.on-surface-variant; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Start without it"; ring: keys.seen && keys.at == 1; clicked => { root.without(); } }
+            FilledButton { text: "Try again"; ring: keys.seen && keys.at == 0; clicked => { root.again(); } }
+        }
     }
 }
