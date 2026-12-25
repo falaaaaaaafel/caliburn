@@ -130,8 +130,9 @@ class Input:
         for step in range(int(seconds * 60)):
             if step % 30 == 0:
                 self.check()
-            self.send(self.pointer, 5, struct.pack("I", FINGER))
             self.send(self.pointer, 3, struct.pack("IIi", int(time.monotonic() * 1000) & 0xFFFFFFFF, WHEEL, int(speed * 256)))
+            # Last, for Hyprland forgets it with the movement and then takes it for the wheel of a mouse.
+            self.send(self.pointer, 5, struct.pack("I", FINGER))
             self.send(self.pointer, 4)
             time.sleep(max(0, begin + (step + 1) / 60 - time.monotonic()))
         self.send(self.pointer, 6, struct.pack("II", int(time.monotonic() * 1000) & 0xFFFFFFFF, WHEEL))
@@ -164,9 +165,12 @@ def windows():
 def fill(mine):
     """Give our window the room of the whole screen, as most people have it; it ends with the window."""
     if "HYPRLAND_INSTANCE_SIGNATURE" in os.environ and (front := focused()) and front["pid"] in mine():
-        said = subprocess.run(["hyprctl", "dispatch", "fullscreen", "1"], capture_output=True, text=True).stdout.strip()
-        if said != "ok":
-            print(f"the window keeps its size: {said}", flush=True)
+        # The second is how newer ones want it.
+        for command in (["fullscreen", "1"], ['hl.dsp.window.fullscreen({ mode = "maximized" })']):
+            said = subprocess.run(["hyprctl", "dispatch", *command], capture_output=True, text=True).stdout.strip()
+            if said == "ok":
+                return
+        print(f"the window keeps its size: {said}", flush=True)
 
 
 def focused():

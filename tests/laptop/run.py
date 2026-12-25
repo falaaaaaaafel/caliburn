@@ -54,6 +54,8 @@ def main():
     shutil.copy(HERE.parent / "memory/page.html", files / "video.html")
     shutil.copy(HERE.parent / "memory/page.js", files)
     film = shutil.which("ffmpeg") and subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "6", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "2M", "video.webm"], cwd=files).returncode == 0
+    if film:
+        subprocess.run(["ffmpeg", "-v", "error", "-i", "video.webm", "-frames:v", "1", "picture.jpg"], cwd=files)
     port = serve(handler(files))
     results = {}
 

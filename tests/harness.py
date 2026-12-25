@@ -36,7 +36,8 @@ def wait(condition, seconds):
 
 
 class Caliburn:
-    def __init__(self, program, name, own_screen=False):
+    def __init__(self, program, name, own_screen=False, services=()):
+        """`services` are the programs that may start when somebody asks for them on the bus."""
         if os.geteuid() == 0:
             sys.exit("run this as a normal user: Chromium's sandbox does not work as root")
         self.program = str(program.resolve())
@@ -60,14 +61,18 @@ class Caliburn:
             read, write = os.pipe()
             self.screen = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1366x768x24"], pass_fds=[write], stderr=subprocess.DEVNULL)
             self.environment["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
-        # Everything on one bus, so that a second start finds the first. It starts no programs of this
+        # Everything on one bus, so that a second start finds the first. It starts no other programs of this
         # computer: with an empty home its keyring asks for a new password, and no page loads until then.
+        (self.work / "services").mkdir()
+        for service in services:
+            shutil.copy(f"/usr/share/dbus-1/services/{service}.service", self.work / "services")
         settings = self.work / "bus.conf"
         settings.write_text(f"""
             <busconfig>
               <type>session</type>
               <listen>unix:path={self.work}/bus</listen>
               <auth>EXTERNAL</auth>
+              <servicedir>{self.work}/services</servicedir>
               <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
             </busconfig>
         """)
