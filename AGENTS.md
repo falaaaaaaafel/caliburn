@@ -20,6 +20,7 @@ tests/attacks/run.py target/debug/caliburn --space  # the same inside a second s
 tests/spaces/run.py target/debug/caliburn           # pages and an extension look for things of another space
 tests/spaces/places.py target/debug/caliburn        # pages and an extension try to get at a site that has a space of its own
 tests/memory/run.py target/release/caliburn         # a video and more tabs in 1100 MB; also with --spaces
+tests/laptop/run.py target/release/caliburn         # start, motion, rest and memory on a real desktop (Hyprland or Sway), not on GitHub
 ```
 
 - **Do not run `cargo fmt`.** The code is deliberately written wider than rustfmt's defaults and there is no rustfmt config; it would rewrite most of the tree.
