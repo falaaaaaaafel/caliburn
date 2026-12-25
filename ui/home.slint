@@ -208,18 +208,29 @@ export component HomeScreen inherits Rectangle {
     changed height => { root.tell(); }
     init => { root.tell(); }
 
-    // The empty part. Two fingers to the side turn the page.
+    // The empty part. Two fingers to the side turn the page: one page, however long the fingers move.
     ground := TouchArea {
         private property <float> pushed;
         private property <bool> spent;
+        private property <bool> quiet;
         enabled: root.live;
-        Timer { interval: 220ms; running: ground.pushed != 0 || ground.spent; triggered => { ground.pushed = 0; ground.spent = false; } }
+        // Over after two ticks without a move. One is not enough: a slow frame holds the moves up.
+        rest := Timer {
+            interval: 90ms;
+            running: false;
+            triggered => {
+                if (ground.quiet) { self.stop(); ground.pushed = 0; ground.spent = false; }
+                ground.quiet = true;
+            }
+        }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) { Home.do("touched", root.surface); }
             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Home.menu(root.surface, 0); }
         }
         double-clicked => { Home.do("edit", 0); }
         scroll-event(e) => {
+            self.quiet = false;
+            rest.start();
             if (!self.spent) {
                 self.pushed += (abs(e.delta-x / 1px) > abs(e.delta-y / 1px) ? e.delta-x : e.delta-y) / 1px;
                 if (abs(self.pushed) > 50) {
