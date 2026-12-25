@@ -1,0 +1,34 @@
+# A small package for the test on a slow connection, cut from one that was built and tested before.
+name: Test package
+
+on:
+  push:
+    branches: [test-package]
+
+permissions:
+  actions: read
+
+jobs:
+  repack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: caliburn-linux-packages
+          run-id: 51731176818
+          github-token: ${{ github.token }}
+      - run: |
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          tar xzf caliburn-0.1.0-linux-x86_64.tar.gz
+          find caliburn-0.1.0-linux-x86_64/locales -type f ! -name 'en-US*' -delete
+          tar cf - caliburn-0.1.0-linux-x86_64 | xz -T1 --x86 --lzma2=preset=9e >caliburn-test.tar.xz
+          ls -l caliburn-test.tar.xz
+          sha256sum caliburn-test.tar.xz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: caliburn-test
+          path: caliburn-test.tar.xz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
