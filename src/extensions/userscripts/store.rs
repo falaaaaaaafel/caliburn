@@ -799,7 +799,7 @@ mod tests {
 
         // Stored values are embedded into the isolated-world script.
         db.apply_extension_storage(id, FIRST, &[("count".into(), "41".into())], &[]).unwrap();
-        assert!(!store.injections(&db, FIRST + 1, true, true)[0].source.contains("41"), "another space has values of its own");
+        assert!(!store.injections(&db, FIRST + 1, true, true)[0].source.contains(r#""count""#), "another space has values of its own");
         let running = store.injections(&db, FIRST, true, true);
         assert!(running[0].source.contains(r#""count":41"#) && running[0].source.contains("function lib(){}"));
         assert_eq!(running[0].channel, Some((format!("caliburn-us-{id}"), format!("caliburnus{id}"))));
